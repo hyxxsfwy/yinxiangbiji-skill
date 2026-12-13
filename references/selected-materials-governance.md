@@ -34,6 +34,12 @@ python scripts/reclassify_selected_materials.py verify --decisions "decisions.js
 
 `audit` 不移动或删除业务文件。`verify` 对业务资料只读，但会写验证报告到状态目录。`apply` 与 `verify` 必须使用同一份 UTF-8 decisions；只有用户明确授权后才能运行 `apply`。
 
+## 逐篇提炼初筛
+
+运行 `uv run --locked python -m scripts.material_review`，可通过 `--vault` 指定独立副本。命令只向标准输出返回 JSON，不改资料。按相对路径与 `audit` 结果关联，分别保留分类建议和阅读优先级。缺少明确读取策略的资料和 `off` 资料跳过。
+
+正文去除标题、图片引用、受控双链与网址后，少于 120 字符先查原文和附件。再检查推广词和时效词。正文至少 600 字符且标题涉及方法，或正文与标题合计命中至少三个不同方法词时，列为优先提炼。其余按需查阅。阈值仅用于安排阅读顺序。同文哈希只用于复核，不能证明附件、出处或观点相同。转入知识层前逐篇阅读全文，确认来源独立、证据位置和适用条件。
+
 ## 显式 decisions JSON
 
 根节点固定为对象，必须且只能包含 `moves`、`trash`、`links`。路径相对 `30_精选资料/`，使用正斜杠：

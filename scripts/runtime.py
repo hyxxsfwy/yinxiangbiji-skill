@@ -67,7 +67,7 @@ def load_setting(name, env_path=None):
     return _read_dotenv(path).get(name)
 
 
-def load_vault_root(explicit=None, env_path=None):
+def load_vault_root(explicit: str | Path | None = None, env_path: str | Path | None = None) -> Path:
     raw = explicit or load_setting("OBSIDIAN_VAULT_PATH", env_path)
     if not raw:
         raise ValueError("未配置 OBSIDIAN_VAULT_PATH")
@@ -87,7 +87,7 @@ def load_vault_root(explicit=None, env_path=None):
     return root
 
 
-def configure_utf8_output():
+def configure_utf8_output() -> None:
     """确保包含中文和 emoji 的命令输出在 Windows 上使用 UTF-8。"""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):

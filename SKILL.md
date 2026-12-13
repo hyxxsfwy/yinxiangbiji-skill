@@ -67,6 +67,7 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 | 执行重分类决定 | `python scripts/reclassify_selected_materials.py apply --decisions "decisions.json" --confirm RECLASSIFY_SELECTED_MATERIALS` | 修改本地 Vault |
 | 验证重分类结果 | `python scripts/reclassify_selected_materials.py verify --decisions "decisions.json"` | 业务资料只读；写验证报告 |
 | 应用旧逐篇清单 | `references/selected-materials-governance.md` 兼容小节 → `python scripts/curate_selected_materials.py --help` | 默认只读本地 |
+| 逐篇筛选阅读优先级 | `python -m scripts.material_review`，与分类 audit 按路径关联 | 只读本地，输出 JSON |
 | 逐篇摄取精选资料 | `references/llm-wiki-operations.md` → Ingest | 默认只读资料；知识产物保持待审 |
 | 基于 Wiki 查询并选择性沉淀 | `references/llm-wiki-operations.md` → Query | 默认只读；沉淀需满足门槛并获写入授权 |
 | 检查 LLM Wiki | `python scripts/lint_llm_wiki.py --vault "$env:OBSIDIAN_VAULT_PATH"` | Lint 只读本地 |

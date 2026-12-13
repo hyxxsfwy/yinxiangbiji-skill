@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import dataclass
 from collections import Counter
+from collections.abc import Iterator
 from datetime import datetime
 import hashlib
 import json
@@ -456,7 +457,7 @@ def _require_domain_root(parent, domain, vault, description):
     return resolved
 
 
-def _validated_vault_roots(vault):
+def _validated_vault_roots(vault: str | Path) -> tuple[Path, Path, Path]:
     vault = Path(vault).expanduser().resolve()
     obsidian = require_path_within_vault(
         vault / ".obsidian",
@@ -747,7 +748,7 @@ def _validate_final_index_inputs(plan):
             extract_note_metadata_from_text(path, rendered)
 
 
-def _iter_managed_notes(vault, selected):
+def _iter_managed_notes(vault: Path, selected: Path) -> Iterator[Path]:
     for domain in MANAGED_DOMAINS:
         domain_root = _require_domain_root(
             selected,
