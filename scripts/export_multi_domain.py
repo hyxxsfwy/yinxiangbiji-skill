@@ -21,6 +21,7 @@ import evernote.edam.notestore.NoteStore as NoteStore
 from evernote.edam.type.ttypes import NoteSortOrder
 
 try:
+    from .search_checkpoint import SearchPages
     from .export_catalog import (
         CatalogEntry,
         ExportCatalog,
@@ -81,6 +82,7 @@ try:
         preflight_vault_git,
     )
 except ImportError:
+    from search_checkpoint import SearchPages
     from export_catalog import (
         CatalogEntry,
         ExportCatalog,
@@ -1221,6 +1223,9 @@ def _run_keyword_union_job(
         includeUpdated=True,
         includeNotebookGuid=True,
     )
+    sync_state = getattr(note_store, "getSyncState", None)
+    revision = api_call(lambda: sync_state(token)).updateCount if sync_state else None
+    pages = SearchPages(journal.transaction_dir, notebook_map, revision, _atomic_json)
     expanded_terms = expanded_query_terms(job.domains, job.aliases)
     for domain, canonical_keyword, query_term in expanded_terms:
         query = build_keyword_queries(
@@ -1233,14 +1238,12 @@ def _run_keyword_union_job(
             order=NoteSortOrder.UPDATED,
             ascending=False,
         )
-        batch, total = api_call(
-            lambda note_filter=note_filter: find_all_notes_metadata(
-                note_store,
-                token,
-                note_filter,
-                result_spec,
-            )
-        )
+        def fetch_page(offset, limit, current_filter=note_filter):
+            return api_call(lambda: note_store.findNotesMetadata(
+                token, current_filter, offset, limit, result_spec,
+            ))
+
+        batch, total = pages.collect(query, fetch_page)
         search_stats.append(
             {
                 "domain": domain,
@@ -1689,6 +1692,7 @@ def _run_keyword_union_job(
             "keywords": keyword_stats,
         },
         "searches": search_stats,
+        "pages": {"reused": pages.reused, "fetched": pages.fetched},
         "searches_complete": searches_complete,
         "candidates": counts,
         "candidate_manifest": candidate_manifest,

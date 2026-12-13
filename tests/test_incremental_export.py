@@ -52,3 +52,43 @@ class IncrementalTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "剩余空间"):
                 run(vault, store)
             self.assertFalse(store.search_calls)
+
+    def test_partial_query_resume_invalidates_on_server_change(self):
+        from types import SimpleNamespace
+        from scripts.search_checkpoint import SearchPages
+
+        with workspace_temp_dir() as vault:
+            calls = []
+
+            def fetch(offset, limit):
+                calls.append(offset)
+                if len(calls) == 2:
+                    raise TimeoutError()
+                return SimpleNamespace(
+                    notes=[metadata(str(offset), "AI", 1780000000000)], totalNotes=2,
+                )
+
+            def pages(revision):
+                return SearchPages(vault, ["book"], revision, export._atomic_json)
+
+            with self.assertRaises(TimeoutError):
+                pages(2).collect("AI", fetch)
+            resumed = pages(2)
+            self.assertEqual(len(resumed.collect("AI", fetch)[0]), 2)
+            self.assertEqual(calls, [0, 1, 1])
+            self.assertEqual(resumed.reused, 1)
+            pages(3).collect("AI", fetch)
+            self.assertEqual(calls[-2:], [0, 1])
+            next(vault.glob("page-*-0.json")).write_text("{}", encoding="utf-8")
+            pages(3).collect("AI", fetch)
+            self.assertEqual(calls[-1], 0)
+
+    def test_duplicate_page_cannot_pass_by_count_alone(self):
+        from types import SimpleNamespace
+        from scripts.search_checkpoint import SearchPages
+
+        with workspace_temp_dir() as vault:
+            pages = SearchPages(vault, [], 0, export._atomic_json)
+            item = metadata("same", "AI", 1780000000000)
+            with self.assertRaisesRegex(RuntimeError, "重复"):
+                pages.collect("AI", lambda *_: SimpleNamespace(totalNotes=2, notes=[item, item]))
