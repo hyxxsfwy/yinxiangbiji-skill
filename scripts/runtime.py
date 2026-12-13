@@ -5,6 +5,7 @@ from functools import wraps
 from http.client import HTTPException
 import os
 from struct import error as StructError
+from ssl import SSLEOFError
 from pathlib import Path
 import sys
 import time
@@ -115,7 +116,7 @@ def _retry_read(method, reconnect):
         for attempt in range(5):
             try:
                 return method(*args, **kwargs)
-            except (TimeoutError, ConnectionError, EOFError, StructError,
+            except (TimeoutError, ConnectionError, EOFError, SSLEOFError, StructError,
                     HTTPException, TTransportException) as exc:
                 if attempt == 4:
                     raise
