@@ -55,7 +55,7 @@ def create_note(title, content, notebook_name=None, tag_names=None):
         print("❌ 错误: 未找到 EVERNOTE_TOKEN 或 EVERNOTE_NOTESTORE_URL")
         return None
 
-    print(f"🔄 正在连接印象笔记...")
+    print("🔄 正在连接印象笔记...")
     note_store = create_note_store(note_store_url, token)
 
     print("✅ 连接成功")
@@ -94,7 +94,7 @@ def create_note(title, content, notebook_name=None, tag_names=None):
 
     try:
         result = note_store.createNote(token, note)
-        print(f"✅ 创建成功!")
+        print("✅ 创建成功!")
         print(f"   GUID: {result.guid}")
         print(f"   创建时间: {result.created}")
         return result

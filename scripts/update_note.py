@@ -49,7 +49,7 @@ def update_note(guid, title=None, content=None, add_tags=None, remove_tags=None)
         print("❌ 错误: 未找到 EVERNOTE_TOKEN 或 EVERNOTE_NOTESTORE_URL")
         return None
 
-    print(f"🔄 正在连接印象笔记...")
+    print("🔄 正在连接印象笔记...")
     note_store = create_note_store(note_store_url, token)
 
     print("✅ 连接成功")
@@ -105,7 +105,7 @@ def update_note(guid, title=None, content=None, add_tags=None, remove_tags=None)
 
     if content is not None:
         changed = changed or content != original.content
-        print(f"   📄 内容已更新")
+        print("   📄 内容已更新")
 
     if not changed:
         print("❌ 请求不会产生实际变化，已取消更新")
@@ -113,7 +113,7 @@ def update_note(guid, title=None, content=None, add_tags=None, remove_tags=None)
 
     try:
         result = note_store.updateNote(token, update_note)
-        print(f"\n✅ 更新成功!")
+        print("\n✅ 更新成功!")
         print(f"   GUID: {result.guid}")
         print(f"   更新时间: {result.updated}")
         return result

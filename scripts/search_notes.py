@@ -55,7 +55,7 @@ def search_notes(query, max_results=50):
         print("❌ 错误: 未找到 EVERNOTE_TOKEN 或 EVERNOTE_NOTESTORE_URL")
         return []
 
-    print(f"🔄 正在连接印象笔记...")
+    print("🔄 正在连接印象笔记...")
     print(f"🔍 搜索: {query}")
     print()
 

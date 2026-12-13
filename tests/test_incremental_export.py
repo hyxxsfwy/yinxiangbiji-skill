@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from scripts import export_multi_domain as export
 from tests.support import workspace_temp_dir
-from tests.test_export_multi_domain import FakeNoteStore, keyword_union_payload, metadata, full_note
+from tests.test_export_multi_domain import FakeNoteStore, full_note, keyword_union_payload, metadata
 
 
 def run(vault, store, payload=None, **options):
@@ -55,6 +55,7 @@ class IncrementalTests(unittest.TestCase):
 
     def test_partial_query_resume_invalidates_on_server_change(self):
         from types import SimpleNamespace
+
         from scripts.search_checkpoint import SearchPages
 
         with workspace_temp_dir() as vault:
@@ -85,6 +86,7 @@ class IncrementalTests(unittest.TestCase):
 
     def test_duplicate_page_cannot_pass_by_count_alone(self):
         from types import SimpleNamespace
+
         from scripts.search_checkpoint import SearchPages
 
         with workspace_temp_dir() as vault:

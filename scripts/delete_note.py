@@ -36,7 +36,7 @@ def delete_note(guid, confirm=False):
         print("❌ 错误: 未找到 EVERNOTE_TOKEN 或 EVERNOTE_NOTESTORE_URL")
         return False
 
-    print(f"🔄 正在连接印象笔记...")
+    print("🔄 正在连接印象笔记...")
     note_store = create_note_store(note_store_url, token)
 
     print("✅ 连接成功")
@@ -60,7 +60,7 @@ def delete_note(guid, confirm=False):
 
     try:
         note_store.deleteNote(token, guid)
-        print(f"\n✅ 删除成功！笔记已移至废纸篓")
+        print("\n✅ 删除成功！笔记已移至废纸篓")
         print(f"   标题: {title}")
         print(f"   GUID: {guid}")
         print()

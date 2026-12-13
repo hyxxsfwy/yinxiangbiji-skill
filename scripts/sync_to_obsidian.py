@@ -1037,7 +1037,7 @@ def sync_to_obsidian(
             original_content = note.content
 
             # ── 替换 en-media 引用 ──
-            def make_replacer():
+            def make_replacer(hash_to_file):
                 def replacer(m):
                     h = m.group(1)
                     if h in hash_to_file:
@@ -1047,7 +1047,7 @@ def sync_to_obsidian(
 
             # 自闭合 en-media
             note.content = EN_MEDIA_PATTERN.sub(
-                make_replacer(),
+                make_replacer(hash_to_file),
                 note.content or ''
             )
 

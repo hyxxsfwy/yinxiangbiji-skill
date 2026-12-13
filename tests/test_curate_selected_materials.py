@@ -1,6 +1,6 @@
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import subprocess
 import sys
 import unittest

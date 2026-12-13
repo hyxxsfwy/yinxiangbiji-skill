@@ -8,9 +8,8 @@ from scripts import runtime
 class ReadRetryTests(unittest.TestCase):
     def test_transport_short_read_fails(self):
         transport = runtime._CheckedTransport("https://example.invalid/")
-        with patch.object(transport, "read", return_value=b"ab"):
-            with self.assertRaises(EOFError):
-                transport.readAll(3)
+        with patch.object(transport, "read", return_value=b"ab"), self.assertRaises(EOFError):
+            transport.readAll(3)
 
     @patch("scripts.runtime.time.sleep")
     def test_reconnect_and_keep_timeout(self, sleep):

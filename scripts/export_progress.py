@@ -1,12 +1,12 @@
 """汇总同一导出事务的多次运行，向 CLI 和验收报告提供可核对的进度。"""
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-import json
 from pathlib import Path
-import time
 
 
 @dataclass

@@ -1,9 +1,9 @@
 """验证独立下载、批量回退、跨轮校验与拒绝项不请求附件。"""
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 
 from tests.support import workspace_temp_dir
-from tests.test_export_multi_domain import FakeNoteStore, metadata, full_note
+from tests.test_export_multi_domain import FakeNoteStore, full_note, metadata
 from tests.test_incremental_export import run
 
 

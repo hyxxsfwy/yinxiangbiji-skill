@@ -3,13 +3,13 @@ SQLite 只保存相对路径和 SHA-256，缺失时才读取服务端数据。
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 import hashlib
-from pathlib import Path
 import re
 import shutil
 import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 

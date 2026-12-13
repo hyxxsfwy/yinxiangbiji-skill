@@ -759,7 +759,7 @@ def _refresh_local_selection(job, catalog, entry, metadata, journal):
     for key, value in (("selection_hash", entry.selection_hash),
                        ("matched_keywords", entry.matched_keywords)):
         replacement = f"{key}: {json.dumps(value, ensure_ascii=False)}"
-        header, count = re.subn(rf"(?m)^{key}:[^\r\n]*", lambda _: replacement, header)
+        header, count = re.subn(rf"(?m)^{key}:[^\r\n]*", lambda _, value=replacement: value, header)
         if count != 1:
             return False
     journal.prepare_write(path)

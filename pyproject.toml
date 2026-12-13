@@ -22,4 +22,4 @@ src = ["scripts", "tests"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["scripts/atomic_files.py", "scripts/attachment_cache.py", "scripts/search_checkpoint.py", "scripts/export_progress.py"]
+files = ["scripts/check_project.py", "scripts/atomic_files.py", "scripts/attachment_cache.py", "scripts/search_checkpoint.py", "scripts/export_progress.py"]

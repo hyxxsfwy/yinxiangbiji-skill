@@ -779,7 +779,7 @@ class ValidationRobustnessTests(unittest.TestCase):
         from scripts.restructure_obsidian_vault import verify_completed_vault
 
         with workspace_temp_dir() as vault:
-            records = apply_fixture_vault(vault)
+            apply_fixture_vault(vault)
             source = (
                 vault
                 / "30_精选资料/Quant/2026年06月/"
