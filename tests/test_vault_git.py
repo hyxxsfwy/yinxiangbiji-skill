@@ -104,6 +104,36 @@ class VaultGitTests(unittest.TestCase):
 
             self.assertEqual(violations, ("secret.bin",))
 
+    def test_external_appearance_edit_is_neither_staged_nor_discarded(self):
+        from scripts.export_transaction import VaultMutationJournal
+        from scripts.vault_git import initialize_vault_git, preflight_vault_git, commit_transaction
+
+        with workspace_temp_dir() as vault:
+            _git(vault, "init", "-b", "main")
+            _configure_identity(vault)
+            appearance = vault / ".obsidian" / "appearance.json"
+            appearance.parent.mkdir()
+            appearance.write_bytes(b"{}")
+            initialize_vault_git(vault)
+            appearance.write_bytes(b'{"showRibbon":true}')
+            baseline = preflight_vault_git(vault)
+            root = vault / ".state" / "yinxiang-notes"
+            journal = VaultMutationJournal.begin(
+                vault, root, "job", "selection", root / "catalog.sqlite3", baseline.head
+            )
+            path = vault / "article.md"
+            journal.prepare_write(path)
+            path.write_bytes(b"one\r\ntwo\r\n")
+            journal.record_write(path)
+            path.write_bytes(b"one\ntwo\n")
+            preflight_vault_git(vault, journal)
+            commit_transaction(vault, journal, baseline, "同步")
+            self.assertEqual(_git(vault, "show", "HEAD:.obsidian/appearance.json").stdout, "{}")
+            self.assertEqual(appearance.read_bytes(), b'{"showRibbon":true}')
+            _git(vault, "add", ".obsidian/appearance.json")
+            with self.assertRaisesRegex(RuntimeError, "暂存区"):
+                preflight_vault_git(vault)
+
     def test_preflight_rejects_dirty_tracked_markdown(self):
         from scripts.vault_git import (
             initialize_vault_git,

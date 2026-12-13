@@ -55,6 +55,22 @@ class TransactionSummary:
     sqlite_backup: str | None
 
 
+def _matches_snapshot(path: Path, expected: str) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    if _sha256(path) == expected:
+        return True
+    if path.suffix.lower() != ".md" or "_attachments" in path.parts:
+        return False
+    # 只接受能逐字节重建原哈希的换行变换，不改写工作树或事务记录。
+    data = path.read_bytes()
+    lf = data.replace(b"\r\n", b"\n")
+    return any(
+        hashlib.sha256(candidate).hexdigest() == expected
+        for candidate in (lf, lf.replace(b"\n", b"\r\n"))
+    )
+
+
 class VaultMutationJournal:
     """仅保存被实际改动路径的原始内容。"""
 
@@ -252,7 +268,7 @@ class VaultMutationJournal:
         return tuple(sorted(changed))
 
     def verify_resume_state(self):
-        if self.manifest["state"] != "in_progress":
+        if self.manifest["state"] not in {"prepared", "in_progress"}:
             raise RuntimeError("仅允许续跑进行中的事务")
         for relative, entry in self.manifest["entries"].items():
             path = self.vault / relative
@@ -262,7 +278,7 @@ class VaultMutationJournal:
             expected_exists = entry[exists_key]
             expected_hash = entry[hash_key]
             if expected_exists:
-                if not path.is_file() or _sha256(path) != expected_hash:
+                if not _matches_snapshot(path, expected_hash):
                     label = "事务后" if recorded else "事务待记录"
                     raise RuntimeError(f"{label}内容已变化，拒绝续跑: {relative}")
             elif path.exists():
@@ -320,7 +336,7 @@ class VaultMutationJournal:
             entry = self.manifest["entries"][relative]
             path = self.vault / relative
             if entry["after_exists"]:
-                if not path.is_file() or _sha256(path) != entry["after_sha256"]:
+                if not _matches_snapshot(path, entry["after_sha256"]):
                     raise RuntimeError(f"事务后内容已变化，拒绝覆盖: {relative}")
             elif path.exists():
                 raise RuntimeError(f"事务后路径状态已变化，拒绝覆盖: {relative}")

@@ -253,6 +253,20 @@ def initialize_vault_git(vault):
     )
 
 
+def _outside_changes(vault, recorded):
+    # Obsidian 运行时会自行调整显示设置，仅允许未暂存的普通修改留在原位。
+    paths = _git(vault, "diff", "--name-only", "-z").stdout.split("\0")
+    return tuple(
+        path for path in paths
+        if path and path not in recorded
+        and not (
+            path == ".obsidian/appearance.json"
+            and (Path(vault) / path).is_file()
+            and not (Path(vault) / path).is_symlink()
+        )
+    )
+
+
 def preflight_vault_git(vault, journal=None):
     vault = Path(vault).resolve()
     if not (vault / ".git").is_dir():
@@ -260,46 +274,17 @@ def preflight_vault_git(vault, journal=None):
     violations = verify_tracked_paths(vault)
     if violations:
         raise RuntimeError(f"Git 索引含禁用路径: {violations}")
-    dirty = _git(
-        vault,
-        "status",
-        "--porcelain",
-        "--untracked-files=no",
-    ).stdout
-    if dirty:
-        if journal is None:
-            raise RuntimeError("Git 被跟踪工作树不干净，拒绝开始导出")
-        current_head = _head(vault)
-        if journal.manifest.get("baseline_git_head") != current_head:
+    if _git(vault, "diff", "--cached", "--name-only", "-z").stdout:
+        raise RuntimeError("暂存区不为空，拒绝开始或续跑事务")
+    recorded = set()
+    if journal is not None:
+        if journal.manifest.get("baseline_git_head") != _head(vault):
             raise RuntimeError("Git HEAD 与待续跑事务基线不一致")
         journal.verify_resume_state()
-        staged = tuple(
-            path
-            for path in _git(
-                vault,
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-            ).stdout.split("\0")
-            if path
-        )
-        if staged:
-            raise RuntimeError(f"暂存区不为空，拒绝续跑事务: {staged}")
-        recorded = set(journal.changed_paths())
-        unstaged = tuple(
-            path
-            for path in _git(
-                vault,
-                "diff",
-                "--name-only",
-                "-z",
-            ).stdout.split("\0")
-            if path
-        )
-        unexpected = tuple(path for path in unstaged if path not in recorded)
-        if unexpected:
-            raise RuntimeError(f"检测到事务外被跟踪修改: {unexpected}")
+        recorded.update(journal.changed_paths())
+    unexpected = _outside_changes(vault, recorded)
+    if unexpected:
+        raise RuntimeError(f"被跟踪工作树不干净，检测到事务外被跟踪修改: {unexpected}")
     _require_identity(vault)
     return GitBaseline(True, _branch(vault), _head(vault))
 
@@ -336,6 +321,10 @@ def commit_transaction(vault, journal, baseline, message):
     current_head = _head(vault)
     if current_head != baseline.head:
         raise RuntimeError("Git HEAD 在导出期间发生变化")
+    if _git(vault, "diff", "--cached", "--name-only", "-z").stdout:
+        raise RuntimeError("Git 暂存区已变化，保留原有暂存内容")
+    if journal.manifest["state"] == "in_progress":
+        journal.verify_resume_state()
     current_changes = set()
     for arguments in (
         ("diff", "--name-only", "-z"),
@@ -371,16 +360,7 @@ def commit_transaction(vault, journal, baseline, message):
         raise RuntimeError(
             f"Git 暂存区包含事务外或禁用路径: {unexpected_staged}"
         )
-    unstaged = tuple(
-        path
-        for path in _git(
-            vault,
-            "diff",
-            "--name-only",
-            "-z",
-        ).stdout.split("\0")
-        if path
-    )
+    unstaged = _outside_changes(vault, set())
     if unstaged:
         _unstage(vault, allowed)
         raise RuntimeError(f"检测到事务外被跟踪修改: {unstaged}")
