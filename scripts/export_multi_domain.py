@@ -302,6 +302,21 @@ def load_job(path, vault):
 
 
 def _job_id(job):
+    if job.selection_mode != "keyword_union":
+        return _v2_job_id(job)
+    # 领域顺序参与并列判定。兼容相同选择指纹的旧版未完成事务。
+    selection = keyword_selection_hash(job.domains, job.aliases)
+    old = _v2_job_id(job)
+    manifest = VaultStatePaths.for_vault(job.vault).root / "transactions" / old / "manifest.json"
+    if manifest.is_file():
+        checkpoint = json.loads(manifest.read_text(encoding="utf-8"))
+        if (checkpoint.get("state") in {"prepared", "in_progress"}
+                and checkpoint.get("selection_hash") == selection):
+            return old
+    return hashlib.sha256(f"3:{old}:{selection}".encode()).hexdigest()[:16]
+
+
+def _v2_job_id(job):
     payload = {
         "version": 2,
         "since": job.since.isoformat(),
@@ -1086,6 +1101,41 @@ def reconcile_keyword_outputs(
     }
 
 
+def _open_keyword_transaction(job, task_id, selection_hash, catalog_path):
+    paths = VaultStatePaths.for_vault(job.vault)
+    root = paths.root
+    catalog = Path(catalog_path).resolve()
+    protected = catalog.is_relative_to(paths.root.resolve())
+    if not protected:
+        if (job.vault / ".git").is_dir():
+            raise ValueError("启用 Vault Git 后，关键词目录库必须位于 Vault 的 .state 内")
+        catalog = root / "external-catalog-not-protected.sqlite3"
+    # 这里只估算已知的 SQLite 一致快照下限，附件所需空间在下载前另行检查。
+    required = catalog.stat().st_size if protected and catalog.is_file() else 0
+    if shutil.disk_usage(job.vault).free <= required:
+        raise OSError(f"Vault 剩余空间不足以创建目录库快照，至少需要 {required} 字节")
+    directory = root / "transactions" / task_id
+    require_path_within_vault(directory, job.vault, "导出事务", allowed_root=root)
+    manifest = directory / "manifest.json"
+    if manifest.is_file():
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        if previous.get("state") in {"committed", "rolled_back"}:
+            # 同一任务再次增量执行必须建立新前像，不能覆写上轮回滚基线。
+            preflight_vault_git(job.vault)
+            directory.rename(directory.with_name(f"{task_id}-{uuid.uuid4().hex[:12]}"))
+    if manifest.is_file():
+        journal = VaultMutationJournal.begin(job.vault, root, task_id, selection_hash, catalog)
+        if not (job.vault / ".git").is_dir():
+            journal.verify_resume_state()
+        baseline = preflight_vault_git(job.vault, journal=journal)
+    else:
+        baseline = preflight_vault_git(job.vault)
+        journal = VaultMutationJournal.begin(
+            job.vault, root, task_id, selection_hash, catalog, baseline_git_head=baseline.head,
+        )
+    return journal, baseline, protected
+
+
 def _run_keyword_union_job(
     job,
     note_store,
@@ -1121,14 +1171,14 @@ def _run_keyword_union_job(
         "written": 0,
         "already_exported": 0,
     }
+    task_id = _job_id(job)
     state_payload = {
         "version": 2,
-        "job_id": _job_id(job),
+        "job_id": task_id,
         "selection_mode": "keyword_union",
         "selection_hash": selection_hash,
         "processed": processed,
     }
-    _atomic_json(state_file, state_payload)
 
     def on_wait(seconds):
         wait_stats["events"] += 1
@@ -1146,6 +1196,19 @@ def _run_keyword_union_job(
             max_wait_seconds=remaining,
             on_wait=on_wait,
         )
+
+    notebooks = api_call(lambda: note_store.listNotebooks(token))
+    notebook_map = {item.guid: item.name for item in notebooks}
+    state_root = VaultStatePaths.for_vault(job.vault).root
+    journal, git_baseline, catalog_protected = _open_keyword_transaction(
+        job, task_id, selection_hash, catalog_path
+    )
+    state_payload["transaction_snapshot"] = {
+        "mode": "incremental",
+        **journal.to_dict(),
+        "catalog_protected": catalog_protected,
+    }
+    _atomic_json(state_file, state_payload)
 
     def finish_candidate():
         state_payload.pop("current_candidate", None)
@@ -1204,53 +1267,6 @@ def _run_keyword_union_job(
     counts["unique_guids"] = len(candidates)
     state_payload["candidate_count"] = len(candidates)
     _atomic_json(state_file, state_payload)
-    state_root = VaultStatePaths.for_vault(job.vault).root
-    resolved_catalog = Path(catalog_path).resolve()
-    try:
-        resolved_catalog.relative_to(job.vault)
-    except ValueError:
-        journal_catalog = state_root / "external-catalog-not-protected.sqlite3"
-        catalog_protected = False
-    else:
-        journal_catalog = resolved_catalog
-        catalog_protected = True
-    transaction_manifest = (
-        state_root
-        / "transactions"
-        / _job_id(job)
-        / "manifest.json"
-    )
-    if transaction_manifest.is_file():
-        journal = VaultMutationJournal.begin(
-            job.vault,
-            state_root,
-            _job_id(job),
-            selection_hash,
-            journal_catalog,
-        )
-        git_baseline = preflight_vault_git(job.vault, journal=journal)
-    else:
-        git_baseline = preflight_vault_git(job.vault)
-        journal = VaultMutationJournal.begin(
-            job.vault,
-            state_root,
-            _job_id(job),
-            selection_hash,
-            journal_catalog,
-            baseline_git_head=git_baseline.head,
-        )
-    if git_baseline.enabled and not catalog_protected:
-        raise ValueError(
-            "启用 Vault Git 后，关键词目录库必须位于 Vault 的 .state 内"
-        )
-    state_payload["transaction_snapshot"] = {
-        "mode": "incremental",
-        **journal.to_dict(),
-        "catalog_protected": catalog_protected,
-    }
-    _atomic_json(state_file, state_payload)
-    notebooks = api_call(lambda: note_store.listNotebooks(token))
-    notebook_map = {item.guid: item.name for item in notebooks}
     selected_titles = set()
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -1547,7 +1563,7 @@ def _run_keyword_union_job(
             job,
             catalog,
             selection_hash,
-            _job_id(job),
+            task_id,
             expected_candidates=expected_candidates,
             older_title_paths=older_title_paths,
             journal=journal,
@@ -1652,7 +1668,7 @@ def _run_keyword_union_job(
             and integrity.ok
         ),
         "job": {
-            "id": _job_id(job),
+            "id": task_id,
             "since": job.since.isoformat(),
             "until": job.until.isoformat(),
             "vault": str(job.vault),
@@ -1741,7 +1757,7 @@ def _run_keyword_union_job(
                 deleted_transactions = prune_committed_transactions(
                     job.vault,
                     state_root,
-                    current_job_id=_job_id(job),
+                    current_job_id=task_id,
                 )
             except OSError as exc:
                 report["transaction_pruning"] = {
