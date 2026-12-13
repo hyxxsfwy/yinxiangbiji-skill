@@ -25,7 +25,7 @@ if not __package__:
     __package__ = "scripts"
 
 from .atomic_files import replace_with_retry as _replace_path_with_retry
-from .export_progress import ExportProgress
+from .export_progress import ExportProgress, local_status
 from .attachment_cache import AttachmentCache
 from .search_checkpoint import SearchPages
 from .export_catalog import (
@@ -2301,6 +2301,7 @@ def main():
         description="按任务文件执行印象笔记大规模多领域导出"
     )
     parser.add_argument("--job", type=Path, required=True)
+    parser.add_argument("--status", action="store_true", help="只读查看关键词任务范围、进度和未完成事务")
     parser.add_argument(
         "--catalog",
         type=Path,
@@ -2324,7 +2325,7 @@ def main():
         vault = load_vault_root()
         paths = VaultStatePaths.for_vault(vault)
         payload = _read_job_payload(args.job)
-        job = _job_from_payload(payload, vault)
+        job = normalize_job(payload, vault) if args.status else _job_from_payload(payload, vault)
         task_id = _job_id(job)
         catalog = _state_output_path(
             args.catalog,
@@ -2344,6 +2345,20 @@ def main():
             paths,
             "验收报告文件",
         )
+        if job.selection_mode == "keyword_union":
+            status = local_status(
+                paths.root, task_id, keyword_selection_hash(job.domains, job.aliases),
+                state_file, report_file,
+            )
+            if args.status:
+                print(json.dumps(asdict(status), ensure_ascii=False, indent=2))
+                return 0
+            print(f"同规则已验收区间 {len(status.verified_ranges)} 个，"
+                  f"未完成事务 {len(status.pending)} 个，无法读取的状态 {status.unreadable} 个")
+            if task_id in status.pending:
+                print(f"检测到本任务断点，已处理 {status.processed} 篇，将校验后续跑")
+        elif args.status:
+            parser.error("--status 仅适用于 keyword_union")
         with runtime_write_lock(paths, task_id):
             migrate_legacy_state(paths, REPO_ROOT / ".state")
             _adopt_legacy_job_state(paths, job, payload)

@@ -187,3 +187,43 @@ class IncrementalTests(unittest.TestCase):
                 publish_text(path, "after")
             self.assertEqual(path.read_bytes(), b"before")
             self.assertEqual(list(vault.iterdir()), [path])
+
+    def test_status_does_not_contact_server_or_write_files(self):
+        import io
+        import sys
+        from contextlib import redirect_stdout
+
+        with workspace_temp_dir() as vault:
+            (vault / ".obsidian").mkdir()
+            job = vault / "job.json"
+            job.write_text(json.dumps(keyword_union_payload()), encoding="utf-8")
+            root = vault / ".state/yinxiang-notes"
+            store = FakeNoteStore({}, {})
+
+            def status():
+                stream = io.StringIO()
+                with (
+                    patch.object(export, "load_vault_root", return_value=vault),
+                    patch.object(export, "load_config", side_effect=AssertionError("只读不取凭据")),
+                    patch.object(sys, "argv", ["export", "--job", str(job), "--status"]),
+                    patch.object(export, "configure_utf8_output"),
+                    redirect_stdout(stream),
+                ):
+                    self.assertEqual(export.main(), 0)
+                return json.loads(stream.getvalue())
+
+            self.assertFalse(status()["verified_ranges"])
+            self.assertFalse(root.exists())
+            item = metadata("a", "AI", 1780000000000)
+            store.searches["AI"] = [item]
+            with self.assertRaises(KeyError):
+                run(vault, store)
+            pending = status()
+            self.assertEqual(pending["pending"], [pending["job_id"]])
+            store.notes["a"] = full_note(item, "<en-note>AI</en-note>")
+            report = run(vault, store)
+            reports = root / "reports"
+            reports.mkdir(exist_ok=True)
+            (reports / (report["job"]["id"] + ".json")).write_text(json.dumps(report), encoding="utf-8")
+            self.assertEqual(status()["verified_ranges"], [["2026-04-01", "2026-08-01"]])
+            self.assertFalse(status()["pending"])
