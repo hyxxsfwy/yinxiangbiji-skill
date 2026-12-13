@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """印象笔记脚本共享的配置、控制台和 NoteStore 客户端工具。"""
 
+from functools import wraps
+from http.client import HTTPException
 import os
+from struct import error as StructError
 from pathlib import Path
 import sys
 import time
@@ -10,6 +13,7 @@ import evernote.edam.notestore.NoteStore as NoteStore
 from evernote.edam.error.ttypes import EDAMErrorCode, EDAMSystemException
 import thrift.protocol.TBinaryProtocol as TBinaryProtocol
 import thrift.transport.THttpClient as THttpClient
+from thrift.transport.TTransport import TTransportException
 
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +94,42 @@ def configure_utf8_output():
             stream.reconfigure(encoding="utf-8")
 
 
+class _CheckedTransport(THttpClient.THttpClient):
+    def readAll(self, size: int) -> bytes:
+        # 部分 Thrift 版本直接返回短读，导致解析器接受残缺附件或在下一字段报错。
+        data = self.read(size)
+        if len(data) != size:
+            raise EOFError("NoteStore 响应不完整")
+        return data
+
+
+_READ_METHODS = (
+    "findNotesMetadata", "listNotebooks", "listTags", "getNote",
+    "getResourceData", "getSyncState", "getNoteContent",
+)
+
+
+def _retry_read(method, reconnect):
+    @wraps(method)
+    def read(*args, **kwargs):
+        for attempt in range(5):
+            try:
+                return method(*args, **kwargs)
+            except (TimeoutError, ConnectionError, EOFError, StructError,
+                    HTTPException, TTransportException) as exc:
+                if attempt == 4:
+                    raise
+                delay = 2 ** attempt
+                print(
+                    f"只读请求 {method.__name__} 遇到 {type(exc).__name__}，"
+                    f"{delay} 秒后重试（{attempt + 1}/4）",
+                    file=sys.stderr, flush=True,
+                )
+                time.sleep(delay)
+                reconnect()
+    return read
+
+
 def create_note_store(
     note_store_url,
     token=None,
@@ -99,12 +139,24 @@ def create_note_store(
     if not note_store_url:
         raise ValueError("未配置 EVERNOTE_NOTESTORE_URL")
 
-    transport = THttpClient.THttpClient(note_store_url)
-    transport.setTimeout(request_timeout_ms)
-    if token:
-        transport.setCustomHeaders({"Authorization": f"Bearer {token}"})
-    protocol = TBinaryProtocol.TBinaryProtocol(transport)
-    return NoteStore.Client(protocol)
+    def protocol():
+        transport = _CheckedTransport(note_store_url)
+        transport.setTimeout(request_timeout_ms)
+        if token:
+            transport.setCustomHeaders({"Authorization": f"Bearer {token}"})
+        return TBinaryProtocol.TBinaryProtocol(transport)
+
+    client = NoteStore.Client(protocol())
+
+    def reconnect():
+        if client._iprot.trans.isOpen():
+            client._iprot.trans.close()
+        client._iprot = client._oprot = protocol()
+
+    # 约束: 只重试明确列出的读取方法，账户写入失败时不得隐式重放。
+    for name in _READ_METHODS:
+        setattr(client, name, _retry_read(getattr(client, name), reconnect))
+    return client
 
 
 def find_notes_metadata(
