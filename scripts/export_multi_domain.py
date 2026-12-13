@@ -21,6 +21,7 @@ import evernote.edam.notestore.NoteStore as NoteStore
 from evernote.edam.type.ttypes import NoteSortOrder
 
 try:
+    from .export_progress import ExportProgress
     from .attachment_cache import AttachmentCache
     from .search_checkpoint import SearchPages
     from .export_catalog import (
@@ -84,6 +85,7 @@ try:
         preflight_vault_git,
     )
 except ImportError:
+    from export_progress import ExportProgress
     from attachment_cache import AttachmentCache
     from search_checkpoint import SearchPages
     from export_catalog import (
@@ -1251,6 +1253,7 @@ def _run_keyword_union_job(
         "already_exported": 0,
     }
     task_id = _job_id(job)
+    progress = None
     state_payload = {
         "version": 2,
         "job_id": task_id,
@@ -1262,6 +1265,10 @@ def _run_keyword_union_job(
     def on_wait(seconds):
         wait_stats["events"] += 1
         wait_stats["seconds"] += seconds
+        if progress is not None:
+            progress.totals.wait_seconds += seconds
+            progress.totals.rate_limits += 1
+            progress.persist()
         print(
             f"API 限流，等待 {seconds} 秒后继续",
             flush=True,
@@ -1282,6 +1289,9 @@ def _run_keyword_union_job(
     journal, git_baseline, catalog_protected = _open_keyword_transaction(
         job, task_id, selection_hash, catalog_path
     )
+    progress = ExportProgress(journal.transaction_dir, _atomic_json)
+    progress.totals.wait_seconds += wait_stats["seconds"]
+    progress.totals.rate_limits += wait_stats["events"]
     state_payload["transaction_snapshot"] = {
         "mode": "incremental",
         **journal.to_dict(),
@@ -1289,9 +1299,17 @@ def _run_keyword_union_job(
     }
     _atomic_json(state_file, state_payload)
 
+    def checkpoint():
+        # 详细记录已逐篇提交到 SQLite，处理中只发布小型进度文件。
+        state_payload["processed_count"] = len(processed)
+        state_payload["cumulative"] = asdict(progress.totals)
+        _atomic_json(state_file, {**state_payload, "processed": {}})
+
     def finish_candidate():
         state_payload.pop("current_candidate", None)
-        _atomic_json(state_file, state_payload)
+        progress.display("候选", len(processed), len(candidates))
+        if len(processed) % 25 == 0 or len(processed) == len(candidates):
+            checkpoint()
 
     result_spec = NoteStore.NotesMetadataResultSpec(
         includeTitle=True,
@@ -1330,6 +1348,7 @@ def _run_keyword_union_job(
                 "pulled": len(batch),
             }
         )
+        progress.display("检索", len(search_stats), len(expanded_terms))
         if len(batch) != total:
             raise RuntimeError(
                 f"关键词 {query_term} 分页不完整: {len(batch)}/{total}"
@@ -1350,7 +1369,7 @@ def _run_keyword_union_job(
     selected_titles = set()
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
-    with ExportCatalog(catalog_path) as catalog:
+    with progress.guard(state_file, state_payload), ExportCatalog(catalog_path) as catalog:
         attachments = AttachmentCache(job.vault, catalog.connection)
         cache_counts["bootstrapped"] = (
             bootstrap_keyword_catalog_from_vault(
@@ -1368,6 +1387,9 @@ def _run_keyword_union_job(
                 historical_title_notes.setdefault(title, []).append(
                     note
                 )
+        progress.remember_baseline(
+            note.guid for notes in historical_title_notes.values() for note in notes
+        )
         historical_title_owners = {
             title: max(
                 notes,
@@ -1481,19 +1503,21 @@ def _run_keyword_union_job(
                     continue
 
             counts["body_requests"] += 1
+            progress.totals.body_requests += 1
+            progress.persist()
             state_payload["current_candidate"] = {
                 "guid": guid,
                 "phase": "fetch_note",
                 "updated_ms": int(metadata.updated),
             }
-            _atomic_json(state_file, state_payload)
+            checkpoint()
             note = api_call(
                 lambda guid=guid: note_store.getNote(token, guid, True, False, False, False)
             )
             if note.guid != guid or note.updated != metadata.updated:
                 raise RuntimeError("正文与搜索版本不一致，请续跑刷新候选")
             state_payload["current_candidate"]["phase"] = "analyze_note"
-            _atomic_json(state_file, state_payload)
+            checkpoint()
             title = (note.title or "").strip()
             notebook_name = notebook_map.get(
                 metadata.notebookGuid,
@@ -1594,7 +1618,8 @@ def _run_keyword_union_job(
             selected_titles.add(title)
             target = job.target_for(entry.primary_domain)
             state_payload["current_candidate"]["phase"] = "fetch_resources"
-            _atomic_json(state_file, state_payload)
+            checkpoint()
+            resource_before = asdict(attachments.stats)
             attachments.hydrate(
                 note,
                 lambda resource_id: api_call(lambda: note_store.getResourceData(token, resource_id)),
@@ -1602,8 +1627,12 @@ def _run_keyword_union_job(
                     lambda: note_store.getNote(token, guid, False, True, False, False)
                 ),
             )
+            progress.totals.resource_requests += attachments.stats.requests - resource_before["requests"]
+            progress.totals.downloaded_bytes += (
+                attachments.stats.downloaded_bytes - resource_before["downloaded_bytes"]
+            )
             state_payload["current_candidate"]["phase"] = "materialize"
-            _atomic_json(state_file, state_payload)
+            checkpoint()
             exported_path = export_note_to_obsidian(
                 note,
                 notebook_name=notebook_name,
@@ -1633,6 +1662,8 @@ def _run_keyword_union_job(
             )
             counts["accepted"] += 1
             materialization["written"] += 1
+            progress.totals.writes += 1
+            progress.persist()
             processed[guid] = {
                 "outcome": "accepted",
                 "title": title,
@@ -1753,10 +1784,19 @@ def _run_keyword_union_job(
             )
 
     journal.seal()
+    accepted_guids = {item["guid"] for item in candidate_manifest if item["outcome"] == "accepted"}
+    changed = set(journal.changed_paths())
+    changed_guids = {guid for guid, item in processed.items() if item.get("path") in changed}
+    totals_match = (
+        len(processed) == len(candidate_manifest) == counts["unique_guids"]
+        == counts["accepted"] + counts["rejected"] + counts["duplicate_titles"]
+        and len(accepted_guids) == counts["accepted"]
+    )
     report = {
         "ok": (
             searches_complete
             and candidate_cache_complete
+            and totals_match
             and integrity.ok
         ),
         "job": {
@@ -1783,6 +1823,7 @@ def _run_keyword_union_job(
         "searches": search_stats,
         "pages": {"reused": pages.reused, "fetched": pages.fetched},
         "resources": asdict(attachments.stats),
+        "totals_match": totals_match,
         "searches_complete": searches_complete,
         "candidates": counts,
         "candidate_manifest": candidate_manifest,
@@ -1882,6 +1923,12 @@ def _run_keyword_union_job(
                     "executed": False,
                     "reason": "git_disabled",
                 }
+    progress.persist()
+    report["cumulative"] = progress.summary(accepted_guids, changed_guids)
+    state_payload["cumulative"] = report["cumulative"]
+    state_payload["transaction_snapshot"] = report["transaction_snapshot"]
+    state_payload["processed_count"] = len(processed)
+    _atomic_json(state_file, state_payload)
     _atomic_json(report_file, report)
     return report
 
@@ -2364,6 +2411,9 @@ def main():
             "目录命中 {catalog_hits}，节省正文请求 {body_requests_saved}"
             .format(**counts)
         )
+    if "cumulative" in report:
+        print("累计 {attempts} 轮，新增 {added}，更新 {updated}，未变 {unchanged}，"
+              "合计耗时 {elapsed_seconds} 秒".format(**report["cumulative"]))
     print(f"验收报告：{report_file}")
     if not report["ok"]:
         print("导出已结束，但完整性验收未通过")

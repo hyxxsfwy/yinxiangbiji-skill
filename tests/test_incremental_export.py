@@ -117,3 +117,20 @@ class IncrementalTests(unittest.TestCase):
             store.notes["a"] = full_note(item, "<en-note>AI changed</en-note>")
             self.assertTrue(run(vault, store, payload)["ok"])
             self.assertEqual(store.body_calls, ["a", "a"])
+
+    def test_cumulative_counts_across_interrupted_fetch(self):
+        with workspace_temp_dir() as vault:
+            one = metadata("a", "AI first", 1780000000000)
+            two = metadata("b", "AI second", 1779000000000)
+            store = FakeNoteStore({"AI": [one, two]}, {"a": full_note(one, "<en-note>AI</en-note>")})
+            with self.assertRaises(KeyError):
+                run(vault, store)
+            store.notes["b"] = full_note(two, "<en-note>AI</en-note>")
+            result = run(vault, store)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["materialization"]["written"], 1)
+            self.assertEqual(result["cumulative"]["writes"], 2)
+            self.assertEqual(result["cumulative"]["body_requests"], 3)
+            self.assertEqual(result["cumulative"]["added"], 2)
+            self.assertEqual(result["cumulative"]["attempts"], 2)
+            self.assertEqual(run(vault, store)["cumulative"]["unchanged"], 2)
