@@ -723,6 +723,7 @@ def export_note_to_obsidian(
     matched_keywords=(),
     selection_hash=None,
     journal=None,
+    attachment_cache=None,
 ):
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -737,6 +738,9 @@ def export_note_to_obsidian(
             str(attachments_dir),
             journal=journal,
         )
+        if attachment_cache is not None:
+            for key, name in hash_to_file.items():
+                attachment_cache.remember(key, attachments_dir / name, resources[key]["content_hash"])
 
     created = datetime.fromtimestamp(note.created / 1000)
     updated_ms = getattr(note, "updated", 0) or note.created

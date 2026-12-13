@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time
 import hashlib
 import json
@@ -21,6 +21,7 @@ import evernote.edam.notestore.NoteStore as NoteStore
 from evernote.edam.type.ttypes import NoteSortOrder
 
 try:
+    from .attachment_cache import AttachmentCache
     from .search_checkpoint import SearchPages
     from .export_catalog import (
         CatalogEntry,
@@ -83,6 +84,7 @@ try:
         preflight_vault_git,
     )
 except ImportError:
+    from attachment_cache import AttachmentCache
     from search_checkpoint import SearchPages
     from export_catalog import (
         CatalogEntry,
@@ -1349,6 +1351,7 @@ def _run_keyword_union_job(
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
     with ExportCatalog(catalog_path) as catalog:
+        attachments = AttachmentCache(job.vault, catalog.connection)
         cache_counts["bootstrapped"] = (
             bootstrap_keyword_catalog_from_vault(
                 job,
@@ -1485,15 +1488,10 @@ def _run_keyword_union_job(
             }
             _atomic_json(state_file, state_payload)
             note = api_call(
-                lambda guid=guid: note_store.getNote(
-                    token,
-                    guid,
-                    True,
-                    True,
-                    True,
-                    True,
-                )
+                lambda guid=guid: note_store.getNote(token, guid, True, False, False, False)
             )
+            if note.guid != guid or note.updated != metadata.updated:
+                raise RuntimeError("正文与搜索版本不一致，请续跑刷新候选")
             state_payload["current_candidate"]["phase"] = "analyze_note"
             _atomic_json(state_file, state_payload)
             title = (note.title or "").strip()
@@ -1595,6 +1593,15 @@ def _run_keyword_union_job(
 
             selected_titles.add(title)
             target = job.target_for(entry.primary_domain)
+            state_payload["current_candidate"]["phase"] = "fetch_resources"
+            _atomic_json(state_file, state_payload)
+            attachments.hydrate(
+                note,
+                lambda resource_id: api_call(lambda: note_store.getResourceData(token, resource_id)),
+                lambda guid=guid: api_call(
+                    lambda: note_store.getNote(token, guid, False, True, False, False)
+                ),
+            )
             state_payload["current_candidate"]["phase"] = "materialize"
             _atomic_json(state_file, state_payload)
             exported_path = export_note_to_obsidian(
@@ -1606,6 +1613,7 @@ def _run_keyword_union_job(
                 matched_keywords=entry.matched_keywords,
                 selection_hash=selection_hash,
                 journal=journal,
+                attachment_cache=attachments,
             )
             canonical_path = exported_path.relative_to(
                 job.vault
@@ -1774,6 +1782,7 @@ def _run_keyword_union_job(
         },
         "searches": search_stats,
         "pages": {"reused": pages.reused, "fetched": pages.fetched},
+        "resources": asdict(attachments.stats),
         "searches_complete": searches_complete,
         "candidates": counts,
         "candidate_manifest": candidate_manifest,
