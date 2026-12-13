@@ -14,20 +14,23 @@ class ResourceStore(FakeNoteStore):
         self.keys = keys
         self.requests = []
         self.payload = b"abc"
+        self.payloads = {}
 
     def getNote(self, token, guid, content, data, recognition, alternate):
         self.requests.append("all" if data else "body")
         item = full_note(self.item, "<en-note>hello</en-note>")
         item.resources = [
             SimpleNamespace(guid=k, mime="image/png", data=SimpleNamespace(
-                size=3, bodyHash=bytes.fromhex(k * 32), body=self.payload if data else None,
+                size=len(self.payloads[k]) if k in self.payloads else 3,
+                bodyHash=bytes.fromhex(k * 32),
+                body=self.payloads.get(k, self.payload) if data else None,
             )) for k in self.keys
         ]
         return item
 
     def getResourceData(self, token, guid):
         self.requests.append(guid)
-        return self.payload
+        return self.payloads.get(guid, self.payload)
 
 
 class AttachmentTests(unittest.TestCase):
@@ -61,3 +64,29 @@ class AttachmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "长度"):
                 run(vault, store)
             self.assertFalse(list(vault.rglob("AI.md")))
+
+    def test_shared_small_resource_does_not_force_individual_downloads(self):
+        with workspace_temp_dir() as vault:
+            store = ResourceStore("AI", "a")
+            self.assertTrue(run(vault, store)["ok"])
+            store.keys = "abc"
+            store.item.updated += 1000
+            report = run(vault, store)
+            self.assertTrue(report["ok"])
+            self.assertEqual(store.requests[-2:], ["body", "all"])
+            self.assertEqual(report["resources"]["reused"], 1)
+            self.assertEqual(report["resources"]["downloaded"], 2)
+            self.assertEqual(report["resources"]["downloaded_bytes"], 9)
+
+    def test_large_cached_resource_keeps_missing_downloads_individual(self):
+        with workspace_temp_dir() as vault:
+            store = ResourceStore("AI", "a")
+            store.payloads["a"] = b"x" * 100
+            self.assertTrue(run(vault, store)["ok"])
+            store.keys = "abc"
+            store.item.updated += 1000
+            report = run(vault, store)
+            self.assertTrue(report["ok"])
+            self.assertEqual(store.requests[-3:], ["body", "b", "c"])
+            self.assertEqual(report["resources"]["reused"], 1)
+            self.assertEqual(report["resources"]["downloaded_bytes"], 6)

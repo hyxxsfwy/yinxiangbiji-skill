@@ -106,19 +106,25 @@ class AttachmentCache:
         needed = sum(max(0, by_key[k].data.size or 0) for k in missing)
         if needed > shutil.disk_usage(self.vault).free:
             raise OSError(f"附件剩余空间不足，待下载 {needed} 字节")
-        # 全部缺失时一次读取整篇，避免图片数量放大限流。部分缺失只请求缺项。
-        if len(missing) > 1 and len(missing) == len(by_key):
+        # 少量共享图片不应导致其余附件逐项请求；缓存大于缺项时优先节省流量。
+        cached_bytes = sum(len(body) for body in bodies.values())
+        downloaded_bytes = 0
+        if len(missing) > 1 and cached_bytes <= needed:
             self.stats.requests += 1
             full = read_all()
             if full.guid != note.guid or full.updated != note.updated:
                 raise RuntimeError("附件下载期间笔记版本已变化，请续跑")
             for resource in full.resources or []:
                 if resource.data.body:
-                    bodies[_key(resource)] = resource.data.body
+                    downloaded_bytes += len(resource.data.body)
+                    key = _key(resource)
+                    if key in missing:
+                        bodies[key] = resource.data.body
         else:
             for key in missing:
                 self.stats.requests += 1
                 bodies[key] = read_one(by_key[key].guid)
+                downloaded_bytes += len(bodies[key])
         for resource in resources:
             body = bodies.get(_key(resource))
             size = getattr(resource.data, "size", None)
@@ -126,4 +132,4 @@ class AttachmentCache:
                 raise ValueError("附件为空或长度与服务端不一致")
             resource.data.body = body
         self.stats.downloaded += len(missing)
-        self.stats.downloaded_bytes += sum(len(bodies[key]) for key in missing)
+        self.stats.downloaded_bytes += downloaded_bytes
