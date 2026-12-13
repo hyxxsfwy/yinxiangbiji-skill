@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import hashlib
 import json
 import os
@@ -1216,6 +1216,12 @@ def _open_keyword_transaction(job, task_id, selection_hash, catalog_path):
     return journal, baseline, protected
 
 
+class _SourceChanged(RuntimeError):
+    def __init__(self, waited):
+        super().__init__("印象笔记在同步过程中仍有变化，已保留事务，请续跑")
+        self.waited = waited
+
+
 def _run_keyword_union_job(
     job,
     note_store,
@@ -1227,6 +1233,7 @@ def _run_keyword_union_job(
     rate_limit_mode="wait",
     max_rate_limit_wait=3600,
     verbose=False,
+    rescan=False,
 ):
     selection_hash = keyword_selection_hash(job.domains, job.aliases)
     wait_stats = {"events": 0, "seconds": 0}
@@ -1290,6 +1297,7 @@ def _run_keyword_union_job(
         job, task_id, selection_hash, catalog_path
     )
     progress = ExportProgress(journal.transaction_dir, _atomic_json)
+    progress.totals.rescans += int(rescan)
     progress.totals.wait_seconds += wait_stats["seconds"]
     progress.totals.rate_limits += wait_stats["events"]
     state_payload["transaction_snapshot"] = {
@@ -1319,7 +1327,15 @@ def _run_keyword_union_job(
         includeNotebookGuid=True,
     )
     sync_state = getattr(note_store, "getSyncState", None)
-    revision = api_call(lambda: sync_state(token)).updateCount if sync_state else None
+    def read_revision():
+        if not sync_state:
+            return None
+        number = api_call(lambda: sync_state(token)).updateCount
+        if type(number) is not int or number < 0:
+            raise ValueError("服务端返回无效同步序号")
+        return number
+
+    revision = read_revision()
     pages = SearchPages(journal.transaction_dir, notebook_map, revision, _atomic_json)
     expanded_terms = expanded_query_terms(job.domains, job.aliases)
     for domain, canonical_keyword, query_term in expanded_terms:
@@ -1338,7 +1354,14 @@ def _run_keyword_union_job(
                 token, current_filter, offset, limit, result_spec,
             ))
 
-        batch, total = pages.collect(query, fetch_page)
+        try:
+            batch, total = pages.collect(query, fetch_page)
+        except RateLimitBudgetExceeded:
+            raise
+        except RuntimeError as exc:
+            if revision != read_revision():
+                raise _SourceChanged(wait_stats["seconds"]) from exc
+            raise
         search_stats.append(
             {
                 "domain": domain,
@@ -1430,7 +1453,12 @@ def _run_keyword_union_job(
                     }
                     finish_candidate()
                     continue
-                if cached.outcome == "duplicate_title":
+                if cached.outcome == "duplicate_title" and (
+                    metadata_title in selected_titles
+                    or _historical_title_owner_is_fresher(
+                        historical_title_owners, metadata_title, metadata
+                    )
+                ):
                     counts["duplicate_titles"] += 1
                     cache_counts["body_requests_saved"] += 1
                     processed[guid] = {
@@ -1514,8 +1542,10 @@ def _run_keyword_union_job(
             note = api_call(
                 lambda guid=guid: note_store.getNote(token, guid, True, False, False, False)
             )
-            if note.guid != guid or note.updated != metadata.updated:
-                raise RuntimeError("正文与搜索版本不一致，请续跑刷新候选")
+            if note.guid != guid:
+                raise RuntimeError("正文与搜索 ID 不一致，拒绝写入")
+            if note.updated != metadata.updated:
+                raise _SourceChanged(wait_stats["seconds"])
             state_payload["current_candidate"]["phase"] = "analyze_note"
             checkpoint()
             title = (note.title or "").strip()
@@ -1620,12 +1650,18 @@ def _run_keyword_union_job(
             state_payload["current_candidate"]["phase"] = "fetch_resources"
             checkpoint()
             resource_before = asdict(attachments.stats)
+            def read_full(current_guid=guid, version=metadata.updated):
+                full = api_call(lambda: note_store.getNote(
+                    token, current_guid, False, True, False, False
+                ))
+                if full.updated != version:
+                    raise _SourceChanged(wait_stats["seconds"])
+                return full
+
             attachments.hydrate(
                 note,
                 lambda resource_id: api_call(lambda: note_store.getResourceData(token, resource_id)),
-                lambda guid=guid: api_call(
-                    lambda: note_store.getNote(token, guid, False, True, False, False)
-                ),
+                read_full,
             )
             progress.totals.resource_requests += attachments.stats.requests - resource_before["requests"]
             progress.totals.downloaded_bytes += (
@@ -1783,6 +1819,11 @@ def _run_keyword_union_job(
                 }
             )
 
+    # 约束: 最后一轮检索和验收之间发生源端变更时，不提交过时的候选集。
+    end_revision = read_revision()
+    checked_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    if revision != end_revision:
+        raise _SourceChanged(wait_stats["seconds"])
     journal.seal()
     accepted_guids = {item["guid"] for item in candidate_manifest if item["outcome"] == "accepted"}
     changed = set(journal.changed_paths())
@@ -1824,6 +1865,8 @@ def _run_keyword_union_job(
         "pages": {"reused": pages.reused, "fetched": pages.fetched},
         "resources": asdict(attachments.stats),
         "totals_match": totals_match,
+        "source_check": {"revision": end_revision, "checked_at": checked_at,
+                         "verified": end_revision is not None},
         "searches_complete": searches_complete,
         "candidates": counts,
         "candidate_manifest": candidate_manifest,
@@ -1861,7 +1904,7 @@ def _run_keyword_union_job(
                 git_baseline,
                 (
                     "同步印象笔记关键词导出："
-                    f"{job.since.isoformat()} 至 {job.until.isoformat()}"
+                    f"{job.since.isoformat()} 至 {(job.until - timedelta(days=1)).isoformat()}"
                 ),
             )
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -1946,17 +1989,26 @@ def run_export_job(
     verbose=False,
 ):
     if job.selection_mode == "keyword_union":
-        return _run_keyword_union_job(
-            job,
-            note_store,
-            token,
-            catalog_path=catalog_path,
-            state_file=state_file,
-            report_file=report_file,
-            rate_limit_mode=rate_limit_mode,
-            max_rate_limit_wait=max_rate_limit_wait,
-            verbose=verbose,
-        )
+        remaining = max_rate_limit_wait
+        for attempt in range(3):
+            try:
+                return _run_keyword_union_job(
+                    job,
+                    note_store,
+                    token,
+                    catalog_path=catalog_path,
+                    state_file=state_file,
+                    report_file=report_file,
+                    rate_limit_mode=rate_limit_mode,
+                    max_rate_limit_wait=remaining,
+                    verbose=verbose,
+                    rescan=attempt > 0,
+                )
+            except _SourceChanged as exc:
+                if attempt == 2:
+                    raise
+                remaining = max(0, remaining - exc.waited)
+                print(f"源端已变化，开始第 {attempt + 1} 次补扫", flush=True)
     return _run_domain_gate_job(
         job,
         note_store,

@@ -134,3 +134,41 @@ class IncrementalTests(unittest.TestCase):
             self.assertEqual(result["cumulative"]["added"], 2)
             self.assertEqual(result["cumulative"]["attempts"], 2)
             self.assertEqual(run(vault, store)["cumulative"]["unchanged"], 2)
+
+    def test_final_sweep_includes_new_note_and_reuses_first_body(self):
+        from types import SimpleNamespace
+
+        with workspace_temp_dir() as vault:
+            first = metadata("first", "AI first", 1780000000000)
+            newer = metadata("new", "AI newer", 1780000001000)
+            store = FakeNoteStore(
+                {"AI": [first]}, {n.guid: full_note(n, "<en-note>AI</en-note>") for n in (first, newer)}
+            )
+            revisions = iter([1, 2, 2, 2])
+
+            def state(token):
+                revision = next(revisions)
+                if revision == 2:
+                    store.searches["AI"] = [newer, first]
+                return SimpleNamespace(updateCount=revision)
+
+            store.getSyncState = state
+            report = run(vault, store)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["source_check"]["revision"], 2)
+            self.assertEqual(report["cumulative"]["rescans"], 1)
+            self.assertEqual(report["cumulative"]["added"], 2)
+            self.assertEqual(store.body_calls, ["first", "new"])
+
+    def test_continuous_updates_bound_sweeps_and_keep_transaction(self):
+        from types import SimpleNamespace
+
+        with workspace_temp_dir() as vault:
+            store = FakeNoteStore({}, {})
+            revisions = iter(range(6))
+            store.getSyncState = lambda _: SimpleNamespace(updateCount=next(revisions))
+            with self.assertRaisesRegex(RuntimeError, "已保留事务"):
+                run(vault, store)
+            self.assertFalse((vault / "report.json").exists())
+            store.getSyncState = lambda _: SimpleNamespace(updateCount=6)
+            self.assertTrue(run(vault, store)["ok"])
