@@ -92,3 +92,28 @@ class IncrementalTests(unittest.TestCase):
             item = metadata("same", "AI", 1780000000000)
             with self.assertRaisesRegex(RuntimeError, "重复"):
                 pages.collect("AI", lambda *_: SimpleNamespace(totalNotes=2, notes=[item, item]))
+
+    def test_reselection_keeps_body_links_and_reuses_unchanged_source(self):
+        with workspace_temp_dir() as vault:
+            item = metadata("a", "AI", 1780000000000)
+            store = FakeNoteStore({"AI": [item]}, {"a": full_note(item, "<en-note>AI MCP</en-note>")})
+            first = run(vault, store)
+            self.assertTrue(first["ok"])
+            path = next(vault.rglob("AI.md"))
+            links = "\n## 相关笔记\n\n<!-- llmwiki:auto-links:start -->\n[[Codex]]\n<!-- llmwiki:auto-links:end -->\n"
+            path.write_bytes(path.read_bytes() + links.encode())
+            original_body = path.read_bytes().split(b"---", 2)[2]
+            payload = keyword_union_payload()
+            payload["domains"]["AI"]["keywords"].extend(["MCP", "Codex"])
+            store.forbid_body = True
+            second = run(vault, store, payload)
+            self.assertTrue(second["ok"])
+            self.assertEqual(second["cache"]["local_reselected"], 1)
+            self.assertEqual(path.read_bytes().split(b"---", 2)[2], original_body)
+            fields, _ = export._split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(fields["matched_keywords"]), ["AI", "MCP"])
+            store.forbid_body = False
+            item.updated += 1000
+            store.notes["a"] = full_note(item, "<en-note>AI changed</en-note>")
+            self.assertTrue(run(vault, store, payload)["ok"])
+            self.assertEqual(store.body_calls, ["a", "a"])

@@ -33,6 +33,7 @@ try:
     )
     from .export_search_results import (
         DOMAIN_PROFILES,
+        _CONTROLLED_LINKS_SECTION,
         _score_domain,
         assess_primary_domain,
         build_keyword_queries,
@@ -94,6 +95,7 @@ except ImportError:
     )
     from export_search_results import (
         DOMAIN_PROFILES,
+        _CONTROLLED_LINKS_SECTION,
         _score_domain,
         assess_primary_domain,
         build_keyword_queries,
@@ -654,10 +656,11 @@ def bootstrap_keyword_catalog_from_vault(
     catalog,
     selection_hash,
     seen_at,
+    candidates=None,
 ):
     """从完整且匹配当前关键词任务的现有 Markdown 回填分析缓存。"""
     bootstrapped = 0
-    for directory_domain in job.domains:
+    for directory_domain in dict.fromkeys((*job.domains, *MANAGED_DOMAINS)):
         root = job.target_for(directory_domain)
         if not root.is_dir():
             continue
@@ -669,6 +672,9 @@ def bootstrap_keyword_catalog_from_vault(
                 fields, body_lines = _split_frontmatter(markdown)
                 metadata = extract_note_metadata(path)
                 updated_ms = int(fields["source_updated_ms"])
+                if candidates is not None and (metadata.guid not in candidates or
+                        candidates[metadata.guid].updated != updated_ms):
+                    continue
             except (KeyError, OSError, TypeError, UnicodeError, ValueError):
                 continue
             if (
@@ -692,7 +698,7 @@ def bootstrap_keyword_catalog_from_vault(
             ):
                 continue
 
-            body_markdown = "\n".join(body_lines)
+            body_markdown = _selection_body(body_lines)
             assessment = assess_keyword_union(
                 metadata.title,
                 body_markdown,
@@ -776,6 +782,67 @@ def _keyword_integrity_summary(integrity):
         "missing_keyword_cache": issue_counts["missing_keyword_cache"],
         "out_of_range_articles": issue_counts["out_of_range_article"],
     }
+
+
+def _selection_body(body_lines):
+    # 知识库追加的双链、附件名和链接地址不属于原始笔记正文。
+    body = _CONTROLLED_LINKS_SECTION.sub("", "\n".join(body_lines))
+    body = re.sub(r"!\[[^\]]*\]\([^\n]*?\)", "", body)
+    return re.sub(r"\[([^\]]*)\]\([^\n]*?\)", r"\1", body)
+
+
+def _refresh_local_selection(job, catalog, entry, metadata, journal):
+    """对同版本、同目录的导出只刷新筛选字段，保留原文与双链。"""
+    if not entry.canonical_path or not entry.primary_domain:
+        return False
+    path = (job.vault / entry.canonical_path).resolve()
+    if (not path.is_relative_to(job.target_for(entry.primary_domain).resolve())
+            or not markdown_attachments_complete(path)):
+        return False
+    original = path.read_bytes()
+    text = original.decode("utf-8")
+    fields, lines = _split_frontmatter(text)
+    previous_hash = fields.get("selection_hash")
+    if (not previous_hash or previous_hash == entry.selection_hash
+            or fields.get("selection_mode") != "keyword_union"
+            or fields.get("source") != "Evernote"
+            or fields.get("source_guid") != metadata.guid
+            or fields.get("source_updated_ms") != str(metadata.updated)
+            or fields.get("domain") != entry.primary_domain
+            or entry.title != metadata.title):
+        return False
+    previous = catalog.get_keyword_current(metadata.guid, metadata.updated, previous_hash)
+    if (not previous or previous.outcome != "accepted"
+            or previous.canonical_path != entry.canonical_path):
+        return False
+    assessment = assess_keyword_union(metadata.title, _selection_body(lines), job.domains, job.aliases)
+    if (not assessment.matched or assessment.primary_domain != entry.primary_domain
+            or assessment.matched_keywords != entry.matched_keywords):
+        return False
+    if not set(previous.matched_terms).intersection(assessment.matched_terms):
+        if not assess_keyword_union(metadata.title, "", job.domains, job.aliases).matched:
+            return False
+    end = re.search(r"(?m)^---\r?$", text[3:])
+    if not end:
+        return False
+    header, tail = text[:end.start() + 3], text[end.start() + 3:]
+    for key, value in (("selection_hash", entry.selection_hash),
+                       ("matched_keywords", entry.matched_keywords)):
+        replacement = f"{key}: {json.dumps(value, ensure_ascii=False)}"
+        header, count = re.subn(rf"(?m)^{key}:[^\r\n]*", lambda _: replacement, header)
+        if count != 1:
+            return False
+    journal.prepare_write(path)
+    if path.read_bytes() != original:
+        raise RuntimeError(f"本地资料在重新筛选时发生变化: {path.name}")
+    temporary = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_bytes((header + tail).encode("utf-8"))
+        _replace_path_with_retry(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    journal.record_write(path)
+    return True
 
 
 def _keyword_catalog_path_is_current(job, entry, metadata):
@@ -1057,6 +1124,13 @@ def reconcile_keyword_outputs(
         if not path.is_file():
             continue
         metadata = extract_note_metadata(path)
+        # 同 GUID 原地更新后，历史标题路径可能已成为当前规范文件。
+        updated = candidate_updates.get(metadata.guid)
+        if updated is not None:
+            current = catalog.get_keyword_current(metadata.guid, updated, selection_hash)
+            if (current and current.outcome == "accepted"
+                    and current.canonical_path == path.relative_to(job.vault).as_posix()):
+                continue
         quarantine_path(
             path,
             metadata,
@@ -1168,6 +1242,7 @@ def _run_keyword_union_job(
         "bootstrapped": 0,
         "body_requests_saved": 0,
         "rows_for_candidates": 0,
+        "local_reselected": 0,
     }
     materialization = {
         "written": 0,
@@ -1280,6 +1355,7 @@ def _run_keyword_union_job(
                 catalog,
                 selection_hash,
                 now,
+                candidates,
             )
         )
         historical_title_notes = {}
@@ -1361,7 +1437,12 @@ def _run_keyword_union_job(
                     }
                     finish_candidate()
                     continue
-                if _keyword_catalog_path_is_current(job, cached, metadata):
+                current = _keyword_catalog_path_is_current(job, cached, metadata)
+                if (not current and metadata_title not in selected_titles
+                        and _refresh_local_selection(job, catalog, cached, metadata, journal)):
+                    current = True
+                    cache_counts["local_reselected"] += 1
+                if current:
                     if metadata_title in selected_titles:
                         duplicate = replace(
                             cached,
