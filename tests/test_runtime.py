@@ -136,14 +136,13 @@ class RuntimeConfigTests(unittest.TestCase):
                 "https://app.yinxiang.com/shard/s16/notestore\n",
                 encoding="utf-8",
             )
-            with patch.dict(
-                os.environ,
+            with patch.object(
+                os, "environ",
                 {
                     "EVERNOTE_TOKEN": "env-token",
                     "EVERNOTE_NOTESTORE_URL":
                     "https://app.yinxiang.com/shard/s27/notestore",
                 },
-                clear=True,
             ):
                 config = load_config(env_path=env_path)
 
@@ -175,7 +174,7 @@ class RuntimeConfigTests(unittest.TestCase):
                 r"OBSIDIAN_VAULT_PATH=D:\vault\知识库" + "\n",
                 encoding="utf-8",
             )
-            with patch.dict(os.environ, {}, clear=True):
+            with patch.object(os, "environ", {}):
                 vault_path = load_setting(
                     "OBSIDIAN_VAULT_PATH",
                     env_path=env_path,
@@ -197,17 +196,16 @@ class RuntimeConfigTests(unittest.TestCase):
                 f"OBSIDIAN_VAULT_PATH={temp_dir / 'wrong'}\n",
                 encoding="utf-8",
             )
-            with patch.dict(
-                os.environ,
+            with patch.object(
+                os, "environ",
                 {"OBSIDIAN_VAULT_PATH": str(configured)},
-                clear=True,
             ):
                 self.assertEqual(
                     load_vault_root(env_path=env_file),
                     configured.resolve(),
                 )
 
-            with patch.dict(os.environ, {}, clear=True):
+            with patch.object(os, "environ", {}):
                 with self.assertRaises(ValueError):
                     load_vault_root(env_path=temp_dir / "missing.env")
 
@@ -236,10 +234,9 @@ class RuntimeConfigTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.dict(
-                os.environ,
+            with patch.object(
+                os, "environ",
                 {"OBSIDIAN_VAULT_PATH": ""},
-                clear=True,
             ):
                 with self.assertRaisesRegex(
                     ValueError,

@@ -4,7 +4,9 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
+import time
 import uuid
 
 
@@ -16,7 +18,27 @@ def workspace_temp_dir():
     try:
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        root = Path(__file__).resolve().parent
+        if path.resolve().parent != root or path.is_symlink():
+            raise RuntimeError("临时目录已离开测试根目录")
+
+        def retry_readonly(operation, filename, error):
+            # Windows 下 Git 对象只读，限制在本轮目录内恢复文件可写性。
+            item = Path(filename)
+            if (not isinstance(error[1], PermissionError) or operation is not os.unlink
+                    or item.is_symlink() or not item.resolve().is_relative_to(path)):
+                raise error[1]
+            item.chmod(stat.S_IWRITE | stat.S_IREAD)
+            operation(filename)
+
+        for attempt in range(5):
+            try:
+                shutil.rmtree(path, onerror=retry_readonly)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
 
 def create_directory_symlink_or_skip(test_case, link, target):

@@ -425,7 +425,7 @@ class CommandLinePathTests(unittest.TestCase):
         }
         with (
             patch.object(sys, "argv", argv),
-            patch.dict(os.environ, environment, clear=False),
+            patch.object(os, "environ", {**os.environ, **environment}),
             patch.object(
                 export_multi_domain,
                 "create_note_store",
@@ -980,7 +980,7 @@ class CommandLinePathTests(unittest.TestCase):
                     ]
                     with (
                         patch.object(sys, "argv", argv),
-                        patch.dict(os.environ, environment, clear=False),
+                        patch.object(os, "environ", {**os.environ, **environment}),
                         patch.object(
                             export_multi_domain,
                             "create_note_store",

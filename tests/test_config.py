@@ -32,7 +32,7 @@ class LoadConfigTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.dict(os.environ, {}, clear=True):
+            with patch.object(os, "environ", {}):
                 token, note_store_url = load_config(env_path=env_path)
 
         self.assertEqual(token, "test-token")
@@ -50,7 +50,7 @@ class LoadConfigTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.dict(os.environ, {}, clear=True):
+            with patch.object(os, "environ", {}):
                 token, note_store_url = search_notes.load_config(env_path=env_path)
 
         self.assertEqual(token, "search-token")

@@ -1528,10 +1528,8 @@ class CommandLineTests(unittest.TestCase):
 
             with (
                 runtime_write_lock(paths, "active-task"),
-                patch.dict(
-                    os.environ,
-                    {"OBSIDIAN_VAULT_PATH": str(vault)},
-                    clear=False,
+                patch.object(
+                    os, "environ", {**os.environ, "OBSIDIAN_VAULT_PATH": str(vault)},
                 ),
                 patch.object(
                     sys,
@@ -1619,10 +1617,8 @@ class CommandLineTests(unittest.TestCase):
                 / "export-AI.json"
             )
             with (
-                patch.dict(
-                    os.environ,
-                    {"OBSIDIAN_VAULT_PATH": str(vault)},
-                    clear=False,
+                patch.object(
+                    os, "environ", {**os.environ, "OBSIDIAN_VAULT_PATH": str(vault)},
                 ),
                 patch.object(
                     sys,

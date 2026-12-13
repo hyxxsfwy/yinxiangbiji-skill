@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 import unittest
 
@@ -77,7 +78,7 @@ class ExportCatalogTests(unittest.TestCase):
 
             self.assertEqual(entry.matched_keywords, ("AI", "医学"))
 
-            with sqlite3.connect(path) as connection:
+            with closing(sqlite3.connect(path)) as connection:
                 tables = {
                     row[0]
                     for row in connection.execute(
@@ -238,7 +239,7 @@ class ExportCatalogTests(unittest.TestCase):
                 path.read_bytes(),
             )
 
-            with sqlite3.connect(path) as connection:
+            with closing(sqlite3.connect(path)) as connection:
                 indexes = {
                     row[1]
                     for row in connection.execute(
