@@ -1,0 +1,25 @@
+[project]
+name = "yinxiang-notes"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "evernote3>=1.25.14",
+    "html2text>=2024.2.26",
+    "thrift>=0.16.0",
+]
+
+[dependency-groups]
+dev = ["mypy>=1.15", "ruff>=0.11"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["scripts", "tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["scripts/attachment_cache.py", "scripts/search_checkpoint.py", "scripts/export_progress.py"]

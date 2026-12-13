@@ -14,3 +14,7 @@ tests/.tmp-*
 reviews/
 # Vault 内跨设备同步的运行状态、迁移清单和写锁
 .state/
+
+.venv/
+.ruff_cache/
+.mypy_cache/
