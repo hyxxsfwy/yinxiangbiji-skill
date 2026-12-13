@@ -17,10 +17,12 @@ STRICT_FILES = (
     "scripts/search_checkpoint.py",
     "scripts/material_review.py",
     "scripts/material_priority.py",
+    "scripts/web_links.py",
     "tests/test_material_review.py",
     "tests/test_attachment_cache.py",
     "tests/test_incremental_export.py",
     "tests/test_read_retry.py",
+    "tests/test_web_links.py",
 )
 
 

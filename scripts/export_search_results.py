@@ -514,7 +514,7 @@ def _save_export_state(state_file, reviews):
 
 
 def markdown_attachments_complete(markdown_path):
-    """确认导出 Markdown 引用的图片和附件均可解析。"""
+    """确认导出链接格式及本地附件完整，供缓存判定是否需要重新物化。"""
     markdown_path = Path(markdown_path)
     if not markdown_path.is_file():
         return False
@@ -524,9 +524,16 @@ def markdown_attachments_complete(markdown_path):
         except ImportError:
             from restructure_obsidian_vault import iter_markdown_references
 
+        try:
+            from .web_links import normalize_web_href
+        except ImportError:
+            from web_links import normalize_web_href
+
         markdown = markdown_path.read_text(encoding="utf-8")
         for reference in iter_markdown_references(markdown):
             raw_target = reference.target.strip()
+            if not reference.is_image and normalize_web_href(raw_target) != raw_target:
+                return False
             if not raw_target or raw_target.lower().startswith(
                 ("http:", "https:", "mailto:", "data:")
             ):

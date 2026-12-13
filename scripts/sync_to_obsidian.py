@@ -23,6 +23,11 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
+    from .web_links import normalize_web_links_in_html
+except ImportError:
+    from web_links import normalize_web_links_in_html
+
+try:
     from .runtime import (
         configure_utf8_output,
         create_note_store,
@@ -457,7 +462,7 @@ def enml_to_markdown(enml_content):
     """ENML 纯文本笔记转 Markdown"""
     if not enml_content:
         return ""
-    c = enml_content
+    c = normalize_web_links_in_html(enml_content)
     c = re.sub(r'<\?xml[^?]*\?>', '', c)
     c = re.sub(r'<!DOCTYPE[^>]*>', '', c)
     c = re.sub(r'<en-note[^>]*>', '', c)
@@ -629,7 +634,7 @@ def html_to_md(content, hash_to_file, attachment_prefix="_attachments"):
             f'alt="{h}">'
         )
 
-    c = _evernote_codeblocks_to_html(content)
+    c = normalize_web_links_in_html(_evernote_codeblocks_to_html(content))
     c = _remove_embedded_svg_images(c)
     c = EN_MEDIA_PATTERN.sub(en_media_to_img, c)
     c = re.sub(r'<\?xml[^?]*\?>', '', c)
