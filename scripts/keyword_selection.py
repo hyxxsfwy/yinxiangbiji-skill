@@ -132,7 +132,7 @@ def assess_keyword_union(title, content, domains, aliases):
         ):
             primary_domain = classification.target_domain
             classification_reason = (
-                f"，九领域判定为 {primary_domain}"
+                f"，受管领域判定为 {primary_domain}"
             )
     matched_keywords = tuple(
         keyword

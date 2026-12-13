@@ -423,6 +423,13 @@ class SkillDocumentationTests(unittest.TestCase):
         for field in ("模型：未记录", "运行时间：未记录", "运行标识：未记录"):
             self.assertIn(field, self.baseline_evidence)
 
+    def test_incremental_job_instructions_are_current(self):
+        for doc in (self.skill, self.readme, self.export_reference):
+            self.assertNotRegex(doc, "九领域|九个受管领域")
+            for term in ("十二领域", "--status", "cumulative", "source_check"):
+                self.assertIn(term, doc)
+        self.assertIn("uv run --locked python -m scripts.check_project", self.readme)
+
     def test_keyword_union_workflow_is_documented(self):
         for phrase in (
             "keyword_union",

@@ -2283,7 +2283,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(apply_help.returncode, 0, apply_help.stderr)
         self.assertIn("RECLASSIFY_SELECTED_MATERIALS", apply_help.stdout)
         self.assertIn("修改业务资料", apply_help.stdout)
-        self.assertIn("九个领域索引", apply_help.stdout)
+        self.assertIn("12个领域索引", apply_help.stdout)
         self.assertEqual(verify_help.returncode, 0, verify_help.stderr)
         self.assertIn("业务资料只读", verify_help.stdout)
         self.assertIn("写验证报告", verify_help.stdout)

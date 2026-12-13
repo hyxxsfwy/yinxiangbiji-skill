@@ -1841,7 +1841,7 @@ def _pending_review_items(moves, trash, links):
             f"links:{source.as_posix()}"
             for source in links
         ),
-        "indexes:固定九领域全量重建",
+        f"indexes:固定{len(MANAGED_DOMAINS)}领域全量重建",
     ]
 
 
@@ -1891,7 +1891,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     command_help = {
         "audit": "业务资料只读扫描，并写审计报告",
-        "apply": "修改业务资料、复制受管附件并全量重建九个领域索引",
+        "apply": f"修改业务资料、复制受管附件并全量重建{len(MANAGED_DOMAINS)}个领域索引",
         "verify": "业务资料只读；写验证报告",
     }
     for command in ("audit", "apply", "verify"):

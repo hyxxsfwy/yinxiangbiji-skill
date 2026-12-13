@@ -4,11 +4,12 @@
 
 ## 环境准备
 
-需要 Python 3.9+ 和印象笔记 Developer Token：
+项目使用 uv 管理 Python 3.10 及以上版本的依赖，Windows 实测环境为 Python 3.12。正式运行仅安装运行依赖，以下 PowerShell 示例会保留已有的 `.env`。
 
 ```powershell
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
+uv sync --locked --no-dev --python 3.12
+. .\.venv\Scripts\Activate.ps1
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
 编辑仓库根目录的 `.env`：
@@ -120,7 +121,7 @@ SQLite 历史解析目录默认位于 `<vault>/.state/yinxiang-notes/export-cata
 
 ### 关键词穷尽并集导出
 
-需要把“标题或完整正文命中任一关键词”的全部笔记同步到精选资料时，在任务 JSON 中设置 `selection_mode: keyword_union`。编排器会逐项搜索规范关键词和别名，完整分页后合并 GUID，再以 ASCII 字母数字边界和 Unicode NFKC 规则核验标题及正文。`AI` 不会误命中 `training`，`SOL` 不会误命中 `solution`。规范关键词命中数量最多的搜索目录只作为初始目录，数量并列时按任务中的目录顺序决定；最终落盘前还会调用与全库重分类相同的九领域分类策略，按标题和完整正文确定知识主领域，因此可以把中医、个人成长等笔记写入任务搜索目录之外的受管领域。分类证据不足时才保留初始目录，并交由后续审计处理。关键词选择指纹包含共享分类策略版本，分类规则变化后不会继续复用旧目录判断。
+需要把“标题或完整正文命中任一关键词”的全部笔记同步到精选资料时，在任务 JSON 中设置 `selection_mode: keyword_union`。编排器会逐项搜索规范关键词和别名，完整分页后合并 GUID，再以 ASCII 字母数字边界和 Unicode NFKC 规则核验标题及正文。`AI` 不会误命中 `training`，`SOL` 不会误命中 `solution`。规范关键词命中数量最多的搜索目录只作为初始目录，数量并列时按任务中的目录顺序决定；最终落盘前还会调用与全库重分类相同的十二领域分类策略，按标题和完整正文确定知识主领域，因此可以把中医、个人成长等笔记写入任务搜索目录之外的受管领域。分类证据不足时才保留初始目录，并交由后续审计处理。关键词选择指纹包含共享分类策略版本，分类规则变化后不会继续复用旧目录判断。
 
 仓库提供的 `templates/keyword-union-export-job.json` 包含 63 个规范关键词和 65 个查询项，日期范围是 `[2026-01-01, 2026-04-01)`，即包含 2026-01-01、不包含 2026-04-01。规范词 `HugginFace` 同时扩展搜索 `HuggingFace` 与 `Hugging Face`，统计结果归并回规范词。七个主题目录使用 `两性情感`；不得继续创建 `婚姻情感` 目录。禁止把中文 JSON 通过 PowerShell 管道或 `python -` 传入 Python，应从 UTF-8 任务文件运行：
 
@@ -140,11 +141,28 @@ python scripts/export_multi_domain.py `
   --max-rate-limit-wait 3600
 ```
 
-关键词模式在同一个 SQLite 文件中使用独立表 `keyword_analyses`，不会覆盖 `parsed_notes`。它只保存元数据、摘要、正文哈希、命中证据、结果、规范路径和审计时间，不保存完整正文、附件二进制或凭据。分析记录先于 Markdown 物化逐篇提交；中断后再次执行同一命令即可续跑。当前拒绝缓存和完整规范文件可以跳过正文请求，缓存已接受但文件缺失时只重新获取一次正文和资源。
+关键词模式在同一个 SQLite 文件中使用独立表 `keyword_analyses`，不会覆盖 `parsed_notes`。它只保存元数据、摘要、正文哈希、命中证据、结果、规范路径和审计时间，不保存完整正文、附件二进制或凭据。分析记录先于 Markdown 物化逐篇提交；中断后再次执行同一命令即可续跑。对源版本未变的已有资料，程序会核对正文、附件、旧命中证据与目录，满足条件时只更新筛选字段。新候选先取正文和资源元数据，入选去重后再获取缺失的附件。
+
+#### 查看进度和验收
+
+```powershell
+python scripts/export_multi_domain.py --job "$job" --status
+```
+
+该命令只读本地状态。`verified_ranges` 是同一选择指纹的已验收区间列表，右端日期不含当天。不同区间之间可能有空档。`pending` 列出在途事务，`processed` 和 `candidates` 显示当前任务最近保存的进度。运行中的预计剩余时间按已处理速度估算，限流会影响结果。
+
+同一任务中断后重新执行原命令。只有同步序号、笔记本范围、查询和页校验都一致时才复用分页。验收前再次读取同步序号，发现变化时最多自动补扫两次。具体恢复与失败处理见 [导出工作流](references/export-workflows.md)。
+
+| 验收报告字段 | 用途 |
+|---|---|
+| `source_check` | 源端同步序号、是否验证和最后检查时间 |
+| `cumulative` | 本事务各轮累计的新增、更新、未变、写入次数、正文请求、中断和限流等待 |
+| `materialization`、`resources`、`pages` | 最后一轮的文件、附件与分页统计 |
+| `totals_match`、`integrity_summary` | 候选对账、重复、越界、失效链接及缺失附件 |
 
 首次业务写入前会在 `.state/yinxiang-notes/transactions/<job-id>/` 建立增量事务快照，只保存本次实际覆盖、删除或移动文件的原始前像，并用 SQLite 一致备份保护目录库；新增文件只记录路径，未变化附件不进入事务。无覆盖迁移要求保持不变：若同路径目标存在且内容不同，立即中止迁移；仅 SHA-256 完全一致时才可去除旧副本。关键词任务发现非规范旧副本时会移入可恢复隔离区，重新物化已有 Markdown 会保留其中的 `llmwiki:auto-links` 受控双向链接区块。最终报告只有在所有查询项 `pulled == total`、候选全部进入 `keyword_analyses`、候选总数恒等式成立、frontmatter 指纹一致、附件和索引完整、日期无越界且重复项为零时才会得到 `ok: true`。
 
-正式 Vault 可运行 `python scripts/vault_git.py init` 建立 Markdown-only Git：只跟踪 Markdown、索引和稳定配置，忽略附件、`.state`、快照、设备工作区和凭据。导出前要求被跟踪工作树干净，验收后只提交事务允许的文本路径，不自动推送。报告字段 `transaction_snapshot` 和 `git_history` 分别记录增量恢复点与本地提交；使用 `python scripts/export_transaction.py restore --job-id <job-id> --confirm ROLLBACK_KEYWORD_EXPORT` 可显式恢复。
+正式 Vault 可运行 `python scripts/vault_git.py init` 建立 Markdown-only Git：只跟踪 Markdown、索引和稳定配置，忽略附件、`.state`、快照、设备工作区和凭据。导出前检查暂存区与事务外修改，允许保留未暂存的 `.obsidian/appearance.json` 显示设置，验收后只提交事务允许的文本路径，不自动推送。报告字段 `transaction_snapshot` 和 `git_history` 分别记录增量恢复点与本地提交；使用 `python scripts/export_transaction.py restore --job-id <job-id> --confirm ROLLBACK_KEYWORD_EXPORT` 可显式恢复。
 
 首个真实增量任务和 Git 提交成功后，旧的 16 位任务 ID 全量 ZIP 才会安全删除；`legacy_snapshot_cleanup` 记录删除文件、释放字节和跳过项目。重分类、迁移等其他工作流快照以及孤立或无法安全识别的文件不会被删除；限流、验收失败、Git 失败或 Git 未启用时不清理。
 
@@ -329,10 +347,13 @@ python scripts/empty_trash.py --confirm DELETE_ALL
 ## 测试
 
 ```powershell
-python -m unittest discover -s tests -p "test_*.py" -v
-python -m compileall -q scripts tests
+uv sync --locked --python 3.12
+uv run --locked python -m scripts.check_project --quick
+uv run --locked python -m scripts.check_project
 git diff --check
 ```
+
+检查入口将账号替换成假凭据，使用测试目录，输出各步骤耗时。快速检查覆盖 `scripts/` 和 `tests/` 下的 Ruff E9、F、B023 规则，新模块和相应测试额外执行 Ruff 默认规则。严格 mypy 只覆盖 `pyproject.toml` 列出的五个新增模块。快速回归执行附件缓存、增量导出和只读重试测试。完整检查改为发现全部 `tests/test_*.py`，提交前执行。第三方依赖、历史档案、仓库运行状态和正式 Vault 不属于源码检查范围。
 
 真实账号验证只应运行只读命令。创建、更新、删除和清空废纸篓使用假客户端和命令行测试验证，避免破坏账户数据。
 

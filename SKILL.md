@@ -35,8 +35,9 @@ description: Use when a user needs 印象笔记中国版 note operations or loca
 4. 重新运行只读预检；只有预检成功后，才继续创建、更新、删除或导出任务。
 
 ```powershell
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
+uv sync --locked --no-dev --python 3.12
+. .\.venv\Scripts\Activate.ps1
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
 在 `.env` 配置 `EVERNOTE_TOKEN`、`EVERNOTE_NOTESTORE_URL`、`OBSIDIAN_VAULT_PATH` 和 `YINXIANG_SYNC_VAULT_PATH`。正式 Vault 与全量同步暂存目录不能相同；PowerShell 不会自动把 `.env` 注入 `$env:`，Python 脚本通过 `scripts.runtime` 加载配置。
@@ -71,6 +72,13 @@ Copy-Item .env.example .env
 | 检查 LLM Wiki | `python scripts/lint_llm_wiki.py --vault "$env:OBSIDIAN_VAULT_PATH"` | Lint 只读本地 |
 
 完整参数以 `python scripts/<脚本>.py --help` 和 `README.md` 为准。
+
+## 关键词同步操作
+
+1. 用户要求任一关键词相关的全部笔记时选择 `keyword_union`。将用户指定的最后一天加一天写入 `until`，保留领域顺序。仅做评估或查询进度时，无需访问真实账号。
+2. 执行 `python scripts/export_multi_domain.py --job "$job" --status`，查看同规则历史范围、未完成事务和写锁。同步前完成只读鉴权，核对正式 Vault、空间和 Git，避免并发写入。重复同一任务会校验断点。禁止通过删锁、重置 Git 或改事务哈希绕过冲突。
+3. 运行 `python scripts/export_multi_domain.py --job "$job" --rate-limit-mode wait`。网络异常仅对指定读请求重试。源端变化自动补扫，仍在变化时保留事务，待稳定后以相同命令续跑。
+4. 交付时核对 `ok`、`totals_match`、`source_check`、索引、附件、事务和 Git 结果。用 `cumulative` 报告跨轮增量，标明校验时间。未验证源端时须明确说明。
 
 ## 写入确认
 
