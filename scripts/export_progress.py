@@ -99,6 +99,7 @@ class LocalStatus:
 
 def local_status(
     root: Path, task_id: str, selection: str, run: Path, report: Path,
+    *, deduplication: str | None = None,
 ) -> LocalStatus:
     """只读扫描本地断点与同规则验收范围，不创建锁或打开目录数据库。"""
     pending: list[str] = []
@@ -134,6 +135,8 @@ def local_status(
                 or not isinstance(evidence, dict) or evidence.get("hash") != selection):
             continue
         try:
+            if deduplication and evidence.get("deduplication") != deduplication:
+                continue
             lower = date.fromisoformat(str(job.get("since")))
             upper = date.fromisoformat(str(job.get("until")))
             if lower >= upper:

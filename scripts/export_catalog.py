@@ -74,6 +74,20 @@ class ExportCatalog:
         self.connection.row_factory = sqlite3.Row
         self._create_schema()
 
+    def content_digest(self, guid: str, updated_ms: int) -> str | None:
+        row = self.connection.execute(
+            "SELECT digest FROM keyword_content_v1 WHERE guid=? AND updated_ms=?",
+            (guid, updated_ms),
+        ).fetchone()
+        return str(row[0]) if row else None
+
+    def remember_digest(self, guid: str, updated_ms: int, digest: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "INSERT OR REPLACE INTO keyword_content_v1 VALUES (?, ?, ?)",
+                (guid, updated_ms, digest),
+            )
+
     def _create_schema(self):
         self.connection.executescript(
             """
@@ -103,6 +117,9 @@ class ExportCatalog:
                 ON parsed_notes(primary_domain);
             CREATE INDEX IF NOT EXISTS idx_parsed_notes_title
                 ON parsed_notes(normalized_title);
+            CREATE TABLE IF NOT EXISTS keyword_content_v1 (
+                guid TEXT PRIMARY KEY, updated_ms INTEGER NOT NULL, digest TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS keyword_analyses (
                 guid TEXT NOT NULL,
                 updated_ms INTEGER NOT NULL,

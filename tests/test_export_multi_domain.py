@@ -2099,7 +2099,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 1,
             )
 
-    def test_finalization_marks_current_candidate_removed_by_newer_history_as_duplicate(self):
+    def test_finalization_preserves_different_content_despite_newer_history(self):
         from scripts.export_catalog import ExportCatalog, KeywordCatalogEntry
         from scripts.export_multi_domain import normalize_job, run_export_job
         from scripts.export_search_results import export_note_to_obsidian
@@ -2171,8 +2171,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 )
             store = FakeNoteStore(
                 {"AI": [candidate]},
-                {},
-                forbid_body=True,
+                {candidate.guid: full_note(candidate, "<en-note>AI 当前候选</en-note>")},
             )
             report = run_export_job(
                 job,
@@ -2200,12 +2199,12 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
             ).is_file()
 
         self.assertTrue(historical_exists)
-        self.assertFalse(current_path_exists)
-        self.assertEqual(store.body_calls, [])
-        self.assertEqual(entry.outcome, "duplicate_title")
-        self.assertIsNone(entry.canonical_path)
-        self.assertEqual(report["candidates"]["accepted"], 0)
-        self.assertEqual(report["candidates"]["duplicate_titles"], 1)
+        self.assertTrue(current_path_exists)
+        self.assertEqual(store.body_calls, [candidate.guid])
+        self.assertEqual(entry.outcome, "accepted")
+        self.assertIsNotNone(entry.canonical_path)
+        self.assertEqual(report["candidates"]["accepted"], 1)
+        self.assertEqual(report["candidates"]["duplicate_titles"], 0)
         self.assertEqual(
             report["candidates"]["unique_guids"],
             report["candidates"]["accepted"]
@@ -2223,13 +2222,13 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 {
                     "guid": "candidate-guid",
                     "updated_ms": candidate.updated,
-                    "outcome": "duplicate_title",
+                    "outcome": "accepted",
                 }
             ],
         )
         self.assertTrue(report["ok"])
 
-    def test_newer_cross_domain_history_skips_current_candidate_body(self):
+    def test_newer_cross_domain_history_cannot_suppress_candidate_body(self):
         from scripts.export_catalog import (
             ExportCatalog,
             KeywordCatalogEntry,
@@ -2316,8 +2315,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 )
             store = FakeNoteStore(
                 {"AI": [candidate]},
-                {},
-                forbid_body=True,
+                {candidate.guid: full_note(candidate, "<en-note>AI 当前候选</en-note>")},
             )
             report = run_export_job(
                 job,
@@ -2337,15 +2335,15 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 )
 
             self.assertTrue(historical_path.is_file())
-            self.assertEqual(store.body_calls, [])
-            self.assertEqual(entry.outcome, "duplicate_title")
-            self.assertIsNone(entry.canonical_path)
-            self.assertEqual(report["candidates"]["accepted"], 0)
+            self.assertEqual(store.body_calls, [candidate.guid])
+            self.assertEqual(entry.outcome, "accepted")
+            self.assertIsNotNone(entry.canonical_path)
+            self.assertEqual(report["candidates"]["accepted"], 1)
             self.assertEqual(
                 report["candidates"]["duplicate_titles"],
-                1,
+                0,
             )
-            self.assertEqual(report["materialization"]["written"], 0)
+            self.assertEqual(report["materialization"]["written"], 1)
             self.assertEqual(
                 report["integrity"]["cross_domain_title_duplicates"],
                 {},
@@ -2567,7 +2565,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 {"跨领域同标题"},
             )
 
-    def test_newer_current_candidate_quarantines_older_cross_domain_title(self):
+    def test_newer_candidate_preserves_different_cross_domain_content(self):
         from scripts.export_multi_domain import normalize_job, run_export_job
         from scripts.export_search_results import export_note_to_obsidian
         from scripts.knowledge_base import finalize_knowledge_base
@@ -2594,9 +2592,6 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 domain="投资理财",
             )
             finalize_knowledge_base(investment_target, domain="投资理财")
-            historical_relative = historical_path.relative_to(
-                vault
-            ).as_posix()
             historical_digest = hashlib.sha256(
                 historical_path.read_bytes()
             ).hexdigest()
@@ -2623,40 +2618,10 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                 max_rate_limit_wait=0,
             )
 
-            manifest_path = Path(
-                report["reconciliation"]["manifest"]
-            )
-            manifest = json.loads(
-                manifest_path.read_text(encoding="utf-8")
-            )
-            records = [
-                item
-                for item in manifest["records"]
-                if item["source"] == historical_relative
-            ]
-            self.assertEqual(len(records), 1)
-            record = records[0]
-            quarantine_path = vault / Path(
-                *Path(record["quarantine"]).parts
-            )
-
-            self.assertFalse(historical_path.exists())
-            self.assertTrue(quarantine_path.is_file())
-            self.assertEqual(
-                hashlib.sha256(
-                    quarantine_path.read_bytes()
-                ).hexdigest(),
-                historical_digest,
-            )
-            self.assertEqual(record["sha256"], historical_digest)
-            self.assertEqual(
-                record["reason"],
-                "older_cross_domain_title",
-            )
-            self.assertEqual(
-                report["reconciliation"]["quarantined"],
-                1,
-            )
+            self.assertTrue(historical_path.is_file())
+            self.assertEqual(hashlib.sha256(historical_path.read_bytes()).hexdigest(),
+                             historical_digest)
+            self.assertEqual(report["reconciliation"]["quarantined"], 0)
             self.assertEqual(
                 report["integrity"]["cross_domain_title_duplicates"],
                 {},
@@ -2668,7 +2633,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
             investment_index = (
                 investment_target / "目录索引.md"
             ).read_text(encoding="utf-8")
-            self.assertNotIn(historical_path.name, investment_index)
+            self.assertIn(historical_path.name, investment_index)
             self.assertEqual(report["candidates"]["accepted"], 1)
             self.assertEqual(report["materialization"]["written"], 1)
             self.assertTrue(report["ok"])

@@ -115,7 +115,7 @@ def _local_attachment_target(article_path, reference):
     return (article_path.parent / unquote(raw_target)).resolve()
 
 
-def _scan_domain(vault, domain, since, until):
+def _scan_domain(vault, domain, since, until, *, unique_titles=True):
     root = vault / "30_精选资料" / domain
     issues = []
     records = []
@@ -173,7 +173,7 @@ def _scan_domain(vault, domain, since, until):
 
     for field, values in (
         ("duplicate_guid", [item[3].guid for item in records]),
-        ("duplicate_title", [item[3].title for item in records]),
+        ("duplicate_title", [item[3].title for item in records] if unique_titles else []),
     ):
         for value, count in Counter(values).items():
             if count > 1:
@@ -262,7 +262,7 @@ def _scan_domain(vault, domain, since, until):
     )
 
 
-def scan_export_integrity(vault, domains, since, until):
+def scan_export_integrity(vault, domains, since, until, *, unique_titles=True):
     """扫描声明领域并返回机器可读的硬性验收报告。"""
     vault = Path(vault).resolve()
     if not vault.is_dir():
@@ -276,12 +276,13 @@ def scan_export_integrity(vault, domains, since, until):
     guid_paths = defaultdict(list)
     title_paths = defaultdict(list)
     for domain in tuple(dict.fromkeys(domains)):
-        report, records = _scan_domain(vault, domain, since, until)
+        report, records = _scan_domain(vault, domain, since, until, unique_titles=unique_titles)
         domain_reports[domain] = report
         for path, _relative, _markdown, metadata in records:
             relative_vault = path.relative_to(vault).as_posix()
             guid_paths[metadata.guid].append((domain, relative_vault))
-            title_paths[metadata.title].append((domain, relative_vault))
+            if unique_titles:
+                title_paths[metadata.title].append((domain, relative_vault))
 
     cross_guid = {
         key: tuple(path for _domain, path in values)
@@ -345,7 +346,7 @@ def scan_keyword_export_integrity(
     domains = tuple(dict.fromkeys(domains))
     if not domains:
         raise ValueError("domains 不能为空")
-    base = scan_export_integrity(vault, domains, since, until)
+    base = scan_export_integrity(vault, domains, since, until, unique_titles=False)
     allowed_keywords = set(canonical_keywords)
     reports = dict(base.domains)
     missing_cache_guids = set()
@@ -484,6 +485,8 @@ def scan_keyword_export_integrity(
         fallback_domain = domains[0]
         fallback_report = reports[fallback_domain]
         fallback_issues = list(fallback_report.issues)
+        accepted_content = Counter()
+        skipped_content = []
         for guid, updated_ms in expected_candidates.items():
             entry = catalog.get_keyword_current(
                 guid,
@@ -501,6 +504,12 @@ def scan_keyword_export_integrity(
                         )
                     )
                 continue
+            digest = catalog.content_digest(guid, updated_ms)
+            identity = (entry.title.strip(), digest)
+            if entry.outcome == "accepted" and digest:
+                accepted_content[identity] += 1
+            elif entry.outcome == "duplicate_title":
+                skipped_content.append((guid, identity))
             if guid in checked_entries:
                 continue
             canonical = _canonical_entry_path(vault, entry)
@@ -531,6 +540,16 @@ def scan_keyword_export_integrity(
                         f"{guid}: {entry.canonical_path}",
                     )
                 )
+        for identity, count in accepted_content.items():
+            if count > 1:
+                fallback_issues.append(IntegrityIssue(
+                    "duplicate_title", fallback_domain, Path("."), f"{identity[0]}: {count}",
+                ))
+        for guid, identity in skipped_content:
+            if not identity[1] or accepted_content[identity] != 1:
+                fallback_issues.append(IntegrityIssue(
+                    "unverified_duplicate", fallback_domain, Path("."), guid,
+                ))
         reports[fallback_domain] = replace(
             fallback_report,
             issues=tuple(fallback_issues),

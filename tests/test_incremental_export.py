@@ -45,6 +45,37 @@ class IncrementalTests(unittest.TestCase):
             self.assertEqual(second["transaction_snapshot"]["changed_paths"], 0)
             self.assertEqual(store.body_calls, ["a"])
 
+    def test_same_title_variants_and_exact_copy_survive_rerun(self):
+        with workspace_temp_dir() as vault:
+            items = [metadata(g, "视频号", 1780000000000 + i) for i, g in enumerate("abc")]
+            notes = {m.guid: full_note(m, f"<en-note>AI {m.guid == 'a'}</en-note>") for m in items}
+            store = FakeNoteStore({"AI": items}, notes)
+            first = run(vault, store)
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(first["selection"]["duplicates"], {"b": "c"})
+            self.assertEqual(first["candidates"]["accepted"], 2)
+            self.assertEqual(len(list(vault.rglob("视频号*.md"))), 2)
+            store.forbid_body = True
+            second = run(vault, store)
+            self.assertTrue(second["ok"], second)
+            self.assertEqual(second["transaction_snapshot"]["changed_paths"], 0)
+            self.assertEqual(second["cumulative"]["added"], 0)
+            self.assertEqual(second["selection"]["duplicates"], {"b": "c"})
+            from scripts.knowledge_base import finalize_knowledge_base
+            finalize_knowledge_base(vault / "30_精选资料/AI")
+            self.assertEqual(len(list(vault.rglob("视频号*.md"))), 2)
+
+    def test_digest_includes_resource_multiplicity_and_links(self):
+        from types import SimpleNamespace
+        note = full_note(metadata("a", "AI", 1780000000000), "<en-note>AI</en-note>")
+        before = export.content_digest(note)
+        note.content = '<en-note><a href="https://example.org">AI</a></en-note>'
+        link = export.content_digest(note)
+        note.resources = [SimpleNamespace(data=SimpleNamespace(bodyHash=b"a" * 16))]
+        image = export.content_digest(note)
+        note.resources *= 2
+        self.assertEqual(len({before, link, image, export.content_digest(note)}), 4)
+
     def test_preflight_stops_before_search_when_disk_full(self):
         with workspace_temp_dir() as vault, patch("scripts.export_multi_domain.shutil.disk_usage") as disk:
             disk.return_value.free = 0

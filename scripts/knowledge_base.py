@@ -469,6 +469,10 @@ def deduplicate_archived_notes(root, journal=None):
     for title, notes in groups.items():
         if len(notes) == 1:
             continue
+        # 约束: 其他导出模式重建索引时也不得清除关键词并集保留的异文。
+        if any(_split_frontmatter(n.path.read_text(encoding="utf-8"))[0].get(
+            "selection_mode") == "keyword_union" for n in notes):
+            continue
         winner = max(notes, key=_archived_freshness_key)
         group_paths = {note.path for note in notes}
         canonical = winner.path.parent / f"{safe_filename(title)}.md"
@@ -494,10 +498,10 @@ def deduplicate_archived_notes(root, journal=None):
     return removed
 
 
-def finalize_knowledge_base(root, domain="AI", journal=None):
+def finalize_knowledge_base(root, domain="AI", journal=None, *, preserve_titles=False):
     """迁移、去重并重建索引；重复运行保持幂等。"""
     archive = archive_root_notes(root, journal=journal)
-    removed = tuple(deduplicate_archived_notes(root, journal=journal))
+    removed = () if preserve_titles else tuple(deduplicate_archived_notes(root, journal=journal))
     index_path = write_knowledge_base_index(
         root,
         domain=domain,

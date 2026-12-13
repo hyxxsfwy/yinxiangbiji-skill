@@ -26,7 +26,7 @@ if not __package__:
 
 from .atomic_files import replace_with_retry as _replace_path_with_retry
 from .export_progress import ExportProgress, local_status
-from .attachment_cache import AttachmentCache
+from .attachment_cache import AttachmentCache, SourceNote, _key as resource_key
 from .search_checkpoint import SearchPages
 from .export_catalog import (
     CatalogEntry,
@@ -58,8 +58,7 @@ from .export_transaction import (
 from .knowledge_base import (
     INDEX_FILENAME,
     _split_frontmatter,
-    archived_freshness_key,
-    archived_title_owners,
+    _monthly_markdown_paths,
     extract_note_metadata,
     finalize_knowledge_base,
 )
@@ -90,6 +89,7 @@ from .vault_git import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CONTENT_POLICY = "title-content-v1"
 _INVALID_DOMAIN_CHARACTER_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -699,6 +699,7 @@ def _keyword_integrity_summary(integrity):
         "domain_duplicates": (
             issue_counts["duplicate_guid"]
             + issue_counts["duplicate_title"]
+            + issue_counts["unverified_duplicate"]
         ),
         "cross_domain_guid_duplicates": len(
             integrity.cross_domain_guid_duplicates
@@ -803,46 +804,14 @@ def _keyword_catalog_path_is_current(job, entry, metadata):
     )
 
 
-def _metadata_freshness_key(metadata):
-    return archived_freshness_key(
-        datetime.fromtimestamp(int(metadata.updated) / 1000),
-        datetime.fromtimestamp(int(metadata.created) / 1000),
-        str(metadata.guid),
-    )
-
-
-def _historical_title_owner_is_fresher(
-    owners_by_title,
-    title,
-    metadata,
-):
-    owner = owners_by_title.get(title.strip())
-    if owner is None or owner.guid == str(metadata.guid):
-        return False
-    owner_key = archived_freshness_key(
-        owner.updated,
-        owner.created,
-        owner.guid,
-    )
-    return owner_key > _metadata_freshness_key(metadata)
-
-
-def _older_historical_title_paths(
-    notes_by_title,
-    title,
-    metadata,
-):
-    candidate_key = _metadata_freshness_key(metadata)
-    return tuple(
-        note.path
-        for note in notes_by_title.get(title.strip(), ())
-        if archived_freshness_key(
-            note.updated,
-            note.created,
-            note.guid,
-        )
-        < candidate_key
-    )
+def content_digest(note: SourceNote) -> str:
+    """同标题的判重依据保留超链接、媒体顺序及附件重复次数，空内容按来源区分。"""
+    content = note.content or ""
+    body = full_body_text(content)
+    links = re.findall(r"""(?i)\b(?:href|src|hash|checked)\s*=\s*["']([^"']*)["']""", content)
+    resources = sorted(resource_key(item) for item in note.resources or ())
+    identity = (body, links, resources, "" if body or resources else note.guid)
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def _keyword_summary_and_hash(content):
@@ -896,7 +865,6 @@ def reconcile_keyword_outputs(
     task_id,
     *,
     expected_candidates,
-    older_title_paths=(),
     journal=None,
 ):
     """将当前关键词任务判定为非规范的旧副本移入可恢复隔离区。"""
@@ -1046,26 +1014,6 @@ def reconcile_keyword_outputs(
                 continue
 
             quarantine_path(path, metadata, reason)
-
-    for path in sorted(
-        {Path(item).resolve() for item in older_title_paths},
-        key=str,
-    ):
-        if not path.is_file():
-            continue
-        metadata = extract_note_metadata(path)
-        # 同 GUID 原地更新后，历史标题路径可能已成为当前规范文件。
-        updated = candidate_updates.get(metadata.guid)
-        if updated is not None:
-            current = catalog.get_keyword_current(metadata.guid, updated, selection_hash)
-            if (current and current.outcome == "accepted"
-                    and current.canonical_path == path.relative_to(job.vault).as_posix()):
-                continue
-        quarantine_path(
-            path,
-            metadata,
-            "older_cross_domain_title",
-        )
 
     previous_records = []
     if manifest_path.is_file():
@@ -1315,7 +1263,9 @@ def _run_keyword_union_job(
     counts["unique_guids"] = len(candidates)
     state_payload["candidate_count"] = len(candidates)
     _atomic_json(state_file, state_payload)
-    selected_titles = set()
+    title_counts = Counter((m.title or "").strip() for m in candidates.values())
+    owners: dict[tuple[str, str], str] = {}
+    duplicates: dict[str, str] = {}
     now = datetime.now().astimezone().isoformat(timespec="seconds")
 
     with progress.guard(state_file, state_payload), ExportCatalog(catalog_path) as catalog:
@@ -1329,28 +1279,12 @@ def _run_keyword_union_job(
                 candidates,
             )
         )
-        historical_title_notes = {}
-        for domain in _known_vault_domains(job):
-            root = job.vault / "30_精选资料" / domain
-            for title, note in archived_title_owners(root).items():
-                historical_title_notes.setdefault(title, []).append(
-                    note
-                )
         progress.remember_baseline(
-            note.guid for notes in historical_title_notes.values() for note in notes
+            extract_note_metadata(path).guid
+            for domain in _known_vault_domains(job)
+            if (root := job.vault / "30_精选资料" / domain).is_dir()
+            for path in _monthly_markdown_paths(root)
         )
-        historical_title_owners = {
-            title: max(
-                notes,
-                key=lambda note: archived_freshness_key(
-                    note.updated,
-                    note.created,
-                    note.guid,
-                ),
-            )
-            for title, notes in historical_title_notes.items()
-        }
-        older_title_paths = set()
         for metadata in sorted(
             candidates.values(),
             key=_candidate_sort_key,
@@ -1379,82 +1313,36 @@ def _run_keyword_union_job(
                     }
                     finish_candidate()
                     continue
-                if cached.outcome == "duplicate_title" and (
-                    metadata_title in selected_titles
-                    or _historical_title_owner_is_fresher(
-                        historical_title_owners, metadata_title, metadata
-                    )
-                ):
-                    counts["duplicate_titles"] += 1
-                    cache_counts["body_requests_saved"] += 1
-                    processed[guid] = {
-                        "outcome": "cached_duplicate_title",
-                        "title": metadata_title,
-                    }
-                    finish_candidate()
-                    continue
-                if (
-                    cached.outcome == "accepted"
-                    and _historical_title_owner_is_fresher(
-                        historical_title_owners,
-                        metadata_title,
-                        metadata,
-                    )
-                ):
-                    duplicate = replace(
-                        cached,
-                        outcome="duplicate_title",
-                        canonical_path=None,
-                        last_seen_at=now,
-                    )
-                    catalog.upsert_keyword(duplicate)
-                    counts["duplicate_titles"] += 1
-                    cache_counts["body_requests_saved"] += 1
-                    processed[guid] = {
-                        "outcome": "cached_duplicate_title",
-                        "title": metadata_title,
-                    }
-                    finish_candidate()
-                    continue
+            collision = title_counts[metadata_title] > 1
+            digest = catalog.content_digest(guid, metadata.updated) if collision else None
+            current = False
+            if cached and cached.outcome == "accepted":
                 current = _keyword_catalog_path_is_current(job, cached, metadata)
-                if (not current and metadata_title not in selected_titles
-                        and _refresh_local_selection(job, catalog, cached, metadata, journal)):
+                if not current and _refresh_local_selection(job, catalog, cached, metadata, journal):
                     current = True
                     cache_counts["local_reselected"] += 1
-                if current:
-                    if metadata_title in selected_titles:
-                        duplicate = replace(
-                            cached,
-                            outcome="duplicate_title",
-                            canonical_path=None,
-                            last_seen_at=now,
-                        )
-                        catalog.upsert_keyword(duplicate)
-                        counts["duplicate_titles"] += 1
-                        processed[guid] = {
-                            "outcome": "duplicate_title",
-                            "title": metadata_title,
-                        }
-                    else:
-                        selected_titles.add(metadata_title)
-                        older_title_paths.update(
-                            _older_historical_title_paths(
-                                historical_title_notes,
-                                metadata_title,
-                                metadata,
-                            )
-                        )
-                        counts["accepted"] += 1
-                        materialization["already_exported"] += 1
-                        processed[guid] = {
-                            "outcome": "already_exported",
-                            "title": metadata_title,
-                            "primary_domain": cached.primary_domain,
-                            "path": cached.canonical_path,
-                        }
-                    cache_counts["body_requests_saved"] += 1
-                    finish_candidate()
-                    continue
+
+            owner = owners.get((metadata_title, digest)) if digest else None
+            if cached and (owner or (current and (not collision or digest))):
+                if owner:
+                    duplicates[guid] = owner
+                    catalog.upsert_keyword(replace(
+                        cached, outcome="duplicate_title", canonical_path=None, last_seen_at=now,
+                    ))
+                    counts["duplicate_titles"] += 1
+                    processed[guid] = {"outcome": "cached_duplicate_title", "title": metadata_title}
+                else:
+                    if digest:
+                        owners[(metadata_title, digest)] = guid
+                    counts["accepted"] += 1
+                    materialization["already_exported"] += 1
+                    processed[guid] = {
+                        "outcome": "already_exported", "title": metadata_title,
+                        "primary_domain": cached.primary_domain, "path": cached.canonical_path,
+                    }
+                cache_counts["body_requests_saved"] += 1
+                finish_candidate()
+                continue
 
             counts["body_requests"] += 1
             progress.totals.body_requests += 1
@@ -1475,6 +1363,8 @@ def _run_keyword_union_job(
             state_payload["current_candidate"]["phase"] = "analyze_note"
             checkpoint()
             title = (note.title or "").strip()
+            if title != metadata_title:
+                raise _SourceChanged(wait_stats["seconds"])
             notebook_name = notebook_map.get(
                 metadata.notebookGuid,
                 "未知笔记本",
@@ -1489,7 +1379,7 @@ def _run_keyword_union_job(
                     notebook_name=notebook_name,
                     summary=summary,
                     body_sha256=body_sha256,
-                    canonical_path=None,
+                    canonical_path=cached.canonical_path if current else None,
                     last_fetched_at=now,
                     last_seen_at=now,
                 )
@@ -1535,43 +1425,29 @@ def _run_keyword_union_job(
                 finish_candidate()
                 continue
 
-            if _historical_title_owner_is_fresher(
-                historical_title_owners,
-                title,
-                metadata,
-            ):
-                duplicate = replace(
-                    entry,
-                    outcome="duplicate_title",
-                    canonical_path=None,
-                    last_seen_at=now,
-                )
-                catalog.upsert_keyword(duplicate)
-                counts["duplicate_titles"] += 1
+            if collision:
+                digest = content_digest(note)
+                catalog.remember_digest(guid, metadata.updated, digest)
+                owner = owners.setdefault((title, digest), guid)
+                if owner != guid:
+                    duplicates[guid] = owner
+                    catalog.upsert_keyword(replace(
+                        entry, outcome="duplicate_title", canonical_path=None, last_seen_at=now,
+                    ))
+                    counts["duplicate_titles"] += 1
+                    processed[guid] = {"outcome": "duplicate_title", "title": title}
+                    finish_candidate()
+                    continue
+            if current:
+                counts["accepted"] += 1
+                materialization["already_exported"] += 1
                 processed[guid] = {
-                    "outcome": "duplicate_title",
-                    "title": title,
+                    "outcome": "already_exported", "title": title,
+                    "primary_domain": entry.primary_domain, "path": entry.canonical_path,
                 }
                 finish_candidate()
                 continue
 
-            if title in selected_titles:
-                duplicate = replace(
-                    entry,
-                    outcome="duplicate_title",
-                    canonical_path=None,
-                    last_seen_at=now,
-                )
-                catalog.upsert_keyword(duplicate)
-                counts["duplicate_titles"] += 1
-                processed[guid] = {
-                    "outcome": "duplicate_title",
-                    "title": title,
-                }
-                finish_candidate()
-                continue
-
-            selected_titles.add(title)
             target = job.target_for(entry.primary_domain)
             state_payload["current_candidate"]["phase"] = "fetch_resources"
             checkpoint()
@@ -1615,13 +1491,6 @@ def _run_keyword_union_job(
                 last_seen_at=now,
             )
             catalog.upsert_keyword(entry)
-            older_title_paths.update(
-                _older_historical_title_paths(
-                    historical_title_notes,
-                    title,
-                    metadata,
-                )
-            )
             counts["accepted"] += 1
             materialization["written"] += 1
             progress.totals.writes += 1
@@ -1650,7 +1519,6 @@ def _run_keyword_union_job(
             selection_hash,
             task_id,
             expected_candidates=expected_candidates,
-            older_title_paths=older_title_paths,
             journal=journal,
         )
         catalog_stats = catalog.keyword_stats(selection_hash)
@@ -1689,6 +1557,7 @@ def _run_keyword_union_job(
             target,
             domain=domain,
             journal=journal,
+            preserve_titles=True,
         )
         if finalization.errors:
             raise RuntimeError(
@@ -1779,6 +1648,8 @@ def _run_keyword_union_job(
         },
         "selection": {
             "mode": "keyword_union",
+            "deduplication": CONTENT_POLICY,
+            "duplicates": duplicates,
             "hash": selection_hash,
             "canonical_keyword_count": sum(
                 len(keywords)
@@ -2348,7 +2219,7 @@ def main():
         if job.selection_mode == "keyword_union":
             status = local_status(
                 paths.root, task_id, keyword_selection_hash(job.domains, job.aliases),
-                state_file, report_file,
+                state_file, report_file, deduplication=CONTENT_POLICY,
             )
             if args.status:
                 print(json.dumps(asdict(status), ensure_ascii=False, indent=2))

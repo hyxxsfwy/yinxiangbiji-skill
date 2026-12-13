@@ -75,6 +75,8 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 
 ## 关键词同步操作
 
+关键词并集同名异文须保留，核对 `selection.duplicates` 中每个被跳过的 GUID 对应同名且正文、链接与附件指纹一致的保留项。
+
 1. 用户要求任一关键词相关的全部笔记时选择 `keyword_union`。将用户指定的最后一天加一天写入 `until`，保留领域顺序。仅做评估或查询进度时，无需访问真实账号。
 2. 执行 `python scripts/export_multi_domain.py --job "$job" --status`，查看同规则历史范围、未完成事务和写锁。同步前完成只读鉴权，核对正式 Vault、空间和 Git，避免并发写入。重复同一任务会校验断点。禁止通过删锁、重置 Git 或改事务哈希绕过冲突。
 3. 运行 `python scripts/export_multi_domain.py --job "$job" --rate-limit-mode wait`。网络异常仅对指定读请求重试。源端变化自动补扫，仍在变化时保留事务，待稳定后以相同命令续跑。
@@ -95,7 +97,7 @@ if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -D
 
 ## 完成门禁
 
-- 导出：只在 JSON 报告为 `ok: true`，且范围、唯一归属、标题去重、索引和附件验证全部通过后声明完成。
+- 导出：只在 JSON 报告为 `ok: true`，且范围、唯一归属、去重证据、索引和附件验证全部通过后声明完成。
 - 关键词并集增量事务快照：只保存本次实际变更的文件前像和 SQLite 检查点；最终验收与 Markdown-only Git 提交成功后，清理明细以 `legacy_snapshot_cleanup` 为准。
 - 限流或验收失败：保留状态，报告部分完成并按 reference 续跑，不把进程结束等同于业务完成。
 - Vault 重组：快照、路径、Properties、索引、链接和附件验证全部通过后才完成。
