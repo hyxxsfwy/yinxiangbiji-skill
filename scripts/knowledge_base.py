@@ -7,8 +7,10 @@ from pathlib import Path
 import re
 
 try:
+    from .atomic_files import publish_text
     from .sync_to_obsidian import resolve_note_path, safe_filename
 except ImportError:
+    from atomic_files import publish_text
     from sync_to_obsidian import resolve_note_path, safe_filename
 
 
@@ -348,11 +350,9 @@ def write_knowledge_base_index(root, domain="AI", journal=None):
         and index_path.read_text(encoding="utf-8") == rendered
     ):
         return index_path
-    temporary = root / f".{INDEX_FILENAME}.tmp"
-    temporary.write_text(rendered, encoding="utf-8")
     if journal is not None:
         journal.prepare_write(index_path)
-    temporary.replace(index_path)
+    publish_text(index_path, rendered)
     if journal is not None:
         journal.record_write(index_path)
     return index_path

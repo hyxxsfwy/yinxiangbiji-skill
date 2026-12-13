@@ -1019,7 +1019,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                     "scripts.export_multi_domain.Path.replace",
                     side_effect=[transient, None],
                 ) as replace_mock,
-                patch("scripts.export_multi_domain.time_module.sleep") as sleep,
+                patch("scripts.atomic_files.time.sleep") as sleep,
             ):
                 _atomic_json(target, {"ok": True})
 
@@ -1037,7 +1037,7 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                     "scripts.export_multi_domain.Path.replace",
                     side_effect=[transient] * 20 + [None],
                 ) as replace_mock,
-                patch("scripts.export_multi_domain.time_module.sleep") as sleep,
+                patch("scripts.atomic_files.time.sleep") as sleep,
             ):
                 _atomic_json(target, {"ok": True})
 
@@ -1045,10 +1045,8 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
         self.assertEqual(sleep.call_count, 20)
 
     def test_atomic_json_surfaces_persistent_permission_error(self):
-        from scripts.export_multi_domain import (
-            _ATOMIC_REPLACE_ATTEMPTS,
-            _atomic_json,
-        )
+        from scripts.atomic_files import REPLACE_ATTEMPTS
+        from scripts.export_multi_domain import _atomic_json
 
         with workspace_temp_dir() as temp_dir:
             target = temp_dir / "state.json"
@@ -1058,12 +1056,12 @@ class MultiDomainJobTests(MultiDomainJobTestMixin, unittest.TestCase):
                     "scripts.export_multi_domain.Path.replace",
                     side_effect=denied,
                 ) as replace_mock,
-                patch("scripts.export_multi_domain.time_module.sleep"),
+                patch("scripts.atomic_files.time.sleep"),
             ):
                 with self.assertRaises(PermissionError):
                     _atomic_json(target, {"ok": True})
 
-        self.assertEqual(replace_mock.call_count, _ATOMIC_REPLACE_ATTEMPTS)
+        self.assertEqual(replace_mock.call_count, REPLACE_ATTEMPTS)
 
     def test_keyword_report_accounts_for_every_unique_guid(self):
         from scripts.export_multi_domain import normalize_job, run_export_job

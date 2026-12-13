@@ -22,6 +22,7 @@ _CONTROLLED_LINKS_SECTION = re.compile(
 )
 
 try:
+    from .atomic_files import publish_text
     from .domain_taxonomy import (
         DOMAIN_PROFILES as MANAGED_DOMAIN_PROFILES,
         MANAGED_DOMAINS,
@@ -32,6 +33,7 @@ try:
         month_folder_name,
     )
 except ImportError:
+    from atomic_files import publish_text
     from domain_taxonomy import (
         DOMAIN_PROFILES as MANAGED_DOMAIN_PROFILES,
         MANAGED_DOMAINS,
@@ -838,7 +840,7 @@ def export_note_to_obsidian(
     if existing_markdown != markdown:
         if journal is not None:
             journal.prepare_write(output_path)
-        output_path.write_text(markdown, encoding="utf-8")
+        publish_text(output_path, markdown)
         if journal is not None:
             journal.record_write(output_path)
     return output_path

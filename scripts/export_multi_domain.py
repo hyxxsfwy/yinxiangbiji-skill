@@ -14,141 +14,80 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import time as time_module
+import sys
 import uuid
 
 import evernote.edam.notestore.NoteStore as NoteStore
 from evernote.edam.type.ttypes import NoteSortOrder
 
-try:
-    from .export_progress import ExportProgress
-    from .attachment_cache import AttachmentCache
-    from .search_checkpoint import SearchPages
-    from .export_catalog import (
-        CatalogEntry,
-        ExportCatalog,
-        KeywordCatalogEntry,
-    )
-    from .export_integrity import (
-        scan_export_integrity,
-        scan_keyword_export_integrity,
-    )
-    from .export_search_results import (
-        DOMAIN_PROFILES,
-        _CONTROLLED_LINKS_SECTION,
-        _score_domain,
-        assess_primary_domain,
-        build_keyword_queries,
-        domain_policy_hash,
-        export_note_to_obsidian,
-        full_body_text,
-        markdown_attachments_complete,
-    )
-    from .export_snapshot import (
-        prune_legacy_export_snapshots,
-    )
-    from .export_transaction import (
-        VaultMutationJournal,
-        prune_committed_transactions,
-    )
-    from .knowledge_base import (
-        INDEX_FILENAME,
-        _split_frontmatter,
-        archived_freshness_key,
-        archived_title_owners,
-        extract_note_metadata,
-        finalize_knowledge_base,
-    )
-    from .keyword_selection import (
-        MANAGED_DOMAINS,
-        assess_keyword_union,
-        expanded_query_terms,
-        keyword_selection_hash,
-    )
-    from .runtime import (
-        RateLimitBudgetExceeded,
-        call_with_rate_limit_retry,
-        configure_utf8_output,
-        create_note_store,
-        find_all_notes_metadata,
-        load_config,
-        load_vault_root,
-    )
-    from .vault_state import (
-        VaultStatePaths,
-        migrate_legacy_state,
-        require_path_within_vault,
-        runtime_write_lock,
-    )
-    from .vault_git import (
-        commit_transaction,
-        preflight_vault_git,
-    )
-except ImportError:
-    from export_progress import ExportProgress
-    from attachment_cache import AttachmentCache
-    from search_checkpoint import SearchPages
-    from export_catalog import (
-        CatalogEntry,
-        ExportCatalog,
-        KeywordCatalogEntry,
-    )
-    from export_integrity import (
-        scan_export_integrity,
-        scan_keyword_export_integrity,
-    )
-    from export_search_results import (
-        DOMAIN_PROFILES,
-        _CONTROLLED_LINKS_SECTION,
-        _score_domain,
-        assess_primary_domain,
-        build_keyword_queries,
-        domain_policy_hash,
-        export_note_to_obsidian,
-        full_body_text,
-        markdown_attachments_complete,
-    )
-    from export_snapshot import (
-        prune_legacy_export_snapshots,
-    )
-    from export_transaction import (
-        VaultMutationJournal,
-        prune_committed_transactions,
-    )
-    from knowledge_base import (
-        INDEX_FILENAME,
-        _split_frontmatter,
-        archived_freshness_key,
-        archived_title_owners,
-        extract_note_metadata,
-        finalize_knowledge_base,
-    )
-    from keyword_selection import (
-        MANAGED_DOMAINS,
-        assess_keyword_union,
-        expanded_query_terms,
-        keyword_selection_hash,
-    )
-    from runtime import (
-        RateLimitBudgetExceeded,
-        call_with_rate_limit_retry,
-        configure_utf8_output,
-        create_note_store,
-        find_all_notes_metadata,
-        load_config,
-        load_vault_root,
-    )
-    from vault_state import (
-        VaultStatePaths,
-        migrate_legacy_state,
-        require_path_within_vault,
-        runtime_write_lock,
-    )
-    from vault_git import (
-        commit_transaction,
-        preflight_vault_git,
-    )
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    __package__ = "scripts"
 
+from .atomic_files import replace_with_retry as _replace_path_with_retry
+from .export_progress import ExportProgress
+from .attachment_cache import AttachmentCache
+from .search_checkpoint import SearchPages
+from .export_catalog import (
+    CatalogEntry,
+    ExportCatalog,
+    KeywordCatalogEntry,
+)
+from .export_integrity import (
+    scan_export_integrity,
+    scan_keyword_export_integrity,
+)
+from .export_search_results import (
+    DOMAIN_PROFILES,
+    _CONTROLLED_LINKS_SECTION,
+    _score_domain,
+    assess_primary_domain,
+    build_keyword_queries,
+    domain_policy_hash,
+    export_note_to_obsidian,
+    full_body_text,
+    markdown_attachments_complete,
+)
+from .export_snapshot import (
+    prune_legacy_export_snapshots,
+)
+from .export_transaction import (
+    VaultMutationJournal,
+    prune_committed_transactions,
+)
+from .knowledge_base import (
+    INDEX_FILENAME,
+    _split_frontmatter,
+    archived_freshness_key,
+    archived_title_owners,
+    extract_note_metadata,
+    finalize_knowledge_base,
+)
+from .keyword_selection import (
+    MANAGED_DOMAINS,
+    assess_keyword_union,
+    expanded_query_terms,
+    keyword_selection_hash,
+)
+from .runtime import (
+    RateLimitBudgetExceeded,
+    call_with_rate_limit_retry,
+    configure_utf8_output,
+    create_note_store,
+    find_all_notes_metadata,
+    load_config,
+    load_vault_root,
+)
+from .vault_state import (
+    VaultStatePaths,
+    migrate_legacy_state,
+    require_path_within_vault,
+    runtime_write_lock,
+)
+from .vault_git import (
+    commit_transaction,
+    preflight_vault_git,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _INVALID_DOMAIN_CHARACTER_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -160,8 +99,6 @@ _WINDOWS_RESERVED_NAMES = {
     *(f"COM{index}" for index in range(1, 10)),
     *(f"LPT{index}" for index in range(1, 10)),
 }
-_ATOMIC_REPLACE_ATTEMPTS = 241
-_ATOMIC_REPLACE_RETRY_SECONDS = 0.25
 
 
 @dataclass(frozen=True)
@@ -485,17 +422,6 @@ def _adopt_legacy_job_state(paths, job, payload):
                 f"{rollback_error!r}"
             )
         raise
-
-
-def _replace_path_with_retry(source, destination):
-    for attempt in range(_ATOMIC_REPLACE_ATTEMPTS):
-        try:
-            Path(source).replace(destination)
-            return
-        except PermissionError:
-            if attempt + 1 == _ATOMIC_REPLACE_ATTEMPTS:
-                raise
-            time_module.sleep(_ATOMIC_REPLACE_RETRY_SECONDS)
 
 
 def _atomic_json(path, payload):

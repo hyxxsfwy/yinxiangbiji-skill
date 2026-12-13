@@ -172,3 +172,16 @@ class IncrementalTests(unittest.TestCase):
             self.assertFalse((vault / "report.json").exists())
             store.getSyncState = lambda _: SimpleNamespace(updateCount=6)
             self.assertTrue(run(vault, store)["ok"])
+
+    def test_locked_destination_preserves_original_text(self):
+        from scripts.atomic_files import publish_text
+
+        with workspace_temp_dir() as vault:
+            path = vault / "目录索引.md"
+            path.write_bytes(b"before")
+            with patch("scripts.atomic_files.time.sleep"), patch(
+                "scripts.atomic_files.Path.replace", side_effect=PermissionError()
+            ), self.assertRaises(PermissionError):
+                publish_text(path, "after")
+            self.assertEqual(path.read_bytes(), b"before")
+            self.assertEqual(list(vault.iterdir()), [path])
