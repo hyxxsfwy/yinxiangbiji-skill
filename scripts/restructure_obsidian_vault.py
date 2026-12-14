@@ -8,6 +8,7 @@ import shutil
 import stat
 import sys
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -246,7 +247,7 @@ def _without_inline_code(line: str) -> str:
     return "".join(rendered)
 
 
-def _without_markdown_code_blocks(markdown: str) -> str:
+def _without_markdown_code_blocks(markdown: str, preserve_offsets: bool = False) -> str:
     """移除围栏、缩进和行内代码，避免把示例链接当成真实引用。"""
     rendered = []
     fence = None
@@ -258,13 +259,52 @@ def _without_markdown_code_blocks(markdown: str) -> str:
                 fence = (value[0], len(value))
             elif value[0] == fence[0] and len(value) >= fence[1]:
                 fence = None
-            rendered.append("\n" if line.endswith(("\n", "\r")) else "")
+            rendered.append(
+                re.sub(r"[^\r\n]", " ", line) if preserve_offsets
+                else "\n" if line.endswith(("\n", "\r")) else ""
+            )
             continue
         if fence is not None or line.startswith(("    ", "\t")):
-            rendered.append("\n" if line.endswith(("\n", "\r")) else "")
+            rendered.append(
+                re.sub(r"[^\r\n]", " ", line) if preserve_offsets
+                else "\n" if line.endswith(("\n", "\r")) else ""
+            )
             continue
         rendered.append(_without_inline_code(line))
     return "".join(rendered)
+
+
+def rewrite_markdown_link_targets(markdown: str, rewrite: Callable[[str], str]) -> str:
+    """按解析后的目标位置转换正文外链，保持代码、图片、标题和周边原文不变。"""
+    masked = _without_markdown_code_blocks(markdown, preserve_offsets=True)
+    edits: list[tuple[int, int, str]] = []
+    covered_until = 0
+    for match in INLINE_LINK_START.finditer(masked):
+        if match.start() < covered_until:
+            continue
+        parsed = _inline_destination(masked, match.end())
+        if parsed is None:
+            continue
+        raw, covered_until = parsed
+        if match.group(1):
+            continue
+        target = _destination_without_title(raw)
+        normalized = rewrite(target)
+        if not target or normalized == target:
+            continue
+        start = match.end() + len(raw) - len(raw.lstrip())
+        if raw.lstrip().startswith("<"):
+            start += 1
+        end = start + len(target)
+        if markdown[start:end] == target:
+            edits.append((start, end, normalized))
+    parts: list[str] = []
+    cursor = 0
+    for start, end, normalized in edits:
+        parts.extend((markdown[cursor:start], normalized))
+        cursor = end
+    parts.append(markdown[cursor:])
+    return "".join(parts)
 
 
 def _looks_like_code_wikilink(target: str) -> bool:

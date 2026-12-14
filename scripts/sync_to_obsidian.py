@@ -23,9 +23,9 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 try:
-    from .web_links import normalize_web_links_in_html
+    from .web_links import normalize_web_href, normalize_web_links_in_html
 except ImportError:
-    from web_links import normalize_web_links_in_html
+    from web_links import normalize_web_href, normalize_web_links_in_html
 
 try:
     from .runtime import (
@@ -458,6 +458,14 @@ def has_en_media(content):
     return bool(EN_MEDIA_PATTERN.search(content))
 
 
+def _normalize_markdown_web_links(markdown: str) -> str:
+    try:
+        from .restructure_obsidian_vault import rewrite_markdown_link_targets
+    except ImportError:
+        from restructure_obsidian_vault import rewrite_markdown_link_targets
+    return rewrite_markdown_link_targets(markdown, normalize_web_href)
+
+
 def enml_to_markdown(enml_content):
     """ENML 纯文本笔记转 Markdown"""
     if not enml_content:
@@ -479,6 +487,7 @@ def enml_to_markdown(enml_content):
     c = re.sub(r'<h3[^>]*>(.*?)</h3>', r'### \1\n', c, flags=re.DOTALL)
     c = _replace_anchors(c)
     c = html_module.unescape(c)
+    c = _normalize_markdown_web_links(c)
     c = re.sub(r'\n{3,}', '\n\n', c)
     return c.strip()
 
@@ -649,6 +658,7 @@ def html_to_md(content, hash_to_file, attachment_prefix="_attachments"):
     h2t.ignore_images = False
     h2t.unescape = True
     md = h2t.handle(c)
+    md = _normalize_markdown_web_links(md)
     md = re.sub(r'\n{3,}', '\n\n', md)
     md = re.sub(r'(\]\([\s\S]*?\))([^)\n]*)\!\[' , r'\1\2\n\n![' , md)
     md = re.sub(r'(\]\([\s\S]*?\))([^\n])', r'\1\n\n\2', md)

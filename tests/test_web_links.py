@@ -2,6 +2,7 @@
 import unittest
 
 from scripts.export_search_results import markdown_attachments_complete
+from scripts.restructure_obsidian_vault import rewrite_markdown_link_targets
 from scripts.sync_to_obsidian import enml_to_markdown, html_to_md
 from scripts.web_links import normalize_web_href, normalize_web_links_in_html
 from tests.support import workspace_temp_dir
@@ -48,6 +49,49 @@ class WebLinkTests(unittest.TestCase):
         content = '<en-note><a href="base.org/names/">BaseName</a></en-note>'
         for markdown in (enml_to_markdown(content), html_to_md(content, {})):
             self.assertEqual(markdown, "[BaseName](https://base.org/names/)")
+
+    def test_literal_markdown_saved_as_enml_text_is_normalized(self):
+        content = '<en-note>域名系统，在 [BaseName](base.org/names/) 注册。</en-note>'
+        for markdown in (enml_to_markdown(content), html_to_md(content, {})):
+            self.assertIn("[BaseName](https://base.org/names/)", markdown)
+
+    def test_literal_markdown_source_and_bad_cache_are_both_repaired(self):
+        with workspace_temp_dir() as vault:
+            item = metadata("literal", "AI 文字链接", 1780000000000)
+            store = FakeNoteStore({"AI": [item]}, {
+                "literal": full_note(item, '<en-note>正文 [BaseName](base.org/names/)</en-note>'),
+            })
+            self.assertTrue(run(vault, store)["ok"])
+            note = next((vault / "30_精选资料").rglob("AI 文字链接.md"))
+            self.assertIn("[BaseName](https://base.org/names/)", note.read_text("utf8"))
+            note.write_text(note.read_text("utf8").replace("https://base.org/", "base.org/"), "utf8")
+            report = run(vault, store)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["materialization"]["written"], 1)
+            self.assertTrue(markdown_attachments_complete(note))
+
+    def test_markdown_rewrite_preserves_offsets_titles_images_and_code(self):
+        source = (
+            "```markdown\r\n[示例](base.org/names/)\r\n```\r\n"
+            '正文 [外链](<base.org/names/?x=(a)> "标题")，'
+            "`[行内代码](base.org/names/)`\n"
+            "![图片](base.org/names/) [本地](../_attachments/file.pdf)\n"
+            "    [缩进代码](base.org/names/)\n"
+            "[后续链接](example.com/page)\n"
+        )
+        expected = source.replace(
+            '<base.org/names/?x=(a)>', '<https://base.org/names/?x=(a)>',
+        ).replace('(example.com/page)', '(https://example.com/page)')
+        self.assertEqual(rewrite_markdown_link_targets(source, normalize_web_href), expected)
+        self.assertEqual(rewrite_markdown_link_targets(expected, normalize_web_href), expected)
+
+    def test_url_contents_are_not_parsed_as_overlapping_markdown_links(self):
+        source = (
+            "![图片](base.org/image?ref=[参数](example.com/a))\n"
+            "[外链](base.org/names/?ref=[参数](example.com/a))"
+        )
+        expected = source.replace("[外链](base.org/", "[外链](https://base.org/")
+        self.assertEqual(rewrite_markdown_link_targets(source, normalize_web_href), expected)
 
     def test_existing_bad_link_requires_rematerialization(self):
         with workspace_temp_dir() as vault:
